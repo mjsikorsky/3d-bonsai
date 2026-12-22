@@ -1288,18 +1288,18 @@ const PATCH_N = 3;                       // 3x3 patches per surface
 const PRESETS = [
   { id:'asa',    kanji:'朝', romaji:'asa',
     L:  8.4, tint:[0.72,0.83,1.00], grad: 0.40, warmFoot:0.08,
-    practical:0.0, evBias:-0.32, sun:[3.4,3.0,2.35], air:0.9, uiDark:true },
+    practical:0.0, evBias:-0.32, sun:[3.4,3.0,2.35], vista:[[0.60,0.47,0.44],[0.17,0.25,0.36],[0.040,0.066,0.088],[2.4,1.7,1.35]], air:0.9, uiDark:true },
   { id:'hiru',   kanji:'昼', romaji:'hiru',
     L: 20.0, tint:[0.93,0.955,1.00], grad: 0.22, warmFoot:0.06,
-    practical:0.0, evBias: 0.26, sun:[6.2,5.1,3.5], air:1.0, uiDark:true },
+    practical:0.0, evBias: 0.26, sun:[6.2,5.1,3.5], vista:[[0.94,0.71,0.44],[0.27,0.39,0.42],[0.045,0.085,0.088],[4.6,3.3,1.8]], air:1.0, uiDark:true },
   { id:'yugure', kanji:'夕', romaji:'yugure',
     L:  6.6, tint:[1.00,0.665,0.395], grad: 0.62, warmFoot:0.52,
-    practical:0.22, evBias:-0.80, sun:[8.5,5.8,3.6], air:1.5, uiDark:true },
+    practical:0.22, evBias:-0.80, sun:[8.5,5.8,3.6], vista:[[1.10,0.44,0.13],[0.24,0.13,0.17],[0.070,0.038,0.050],[5.0,2.1,0.65]], air:1.5, uiDark:true },
   // the exposure solve will happily drag night back up to daylight. the EV
   // bias is the one place a picture is allowed to disagree with the meter.
   { id:'yoru',   kanji:'夜', romaji:'yoru',
     L:  0.40, tint:[0.40,0.58,1.00], grad: 0.16, warmFoot:0.0,
-    practical:1.0, evBias:-1.75, sun:[4.2,4.8,5.6], air:1.0, uiDark:true }
+    practical:1.0, evBias:-1.75, sun:[4.2,4.8,5.6], vista:[[0.125,0.185,0.29],[0.020,0.038,0.085],[0.010,0.019,0.036],[2.0,2.1,2.1]], air:1.0, uiDark:true }
 ];
 const PRACTICAL_POS = new THREE.Vector3(-0.62, 0.44, 0.46);
 const PRACTICAL_COL = [1.00, 0.545, 0.215];
@@ -2042,6 +2042,7 @@ const LU = {
   uMaxPenUV:      { value: 0.030 },
   uSunDir:        { value: new THREE.Vector3(0.66, 0.60, -0.45).normalize() },
   uSunRad:        { value: new THREE.Vector3(0,0,0) },
+  uVista:         { value: [0,1,2,3].map(()=>new THREE.Vector3()) },
   uSunMap:        { value: null },
   uSunMat:        { value: new THREE.Matrix4() },
   uSunK:          { value: new THREE.Vector3(1/2048, 0.0009, 2.2) },
@@ -2388,8 +2389,8 @@ function buildTree(seed){
     const lobes=[{x:cx,y:cy,z:cz,rx:rx*0.70,rz:rz*0.72,ry}];
     const nl=rx>0.05?7:(rx>0.04?6:5), ph=R.range(0,TAU);
     for (let i=0;i<nl;i++){
-      const a=ph+i/nl*TAU+R.range(-0.2,0.2), k=R.range(0.50,0.66), s=R.range(0.36,0.50);
-      lobes.push({ x:cx+Math.cos(a)*rx*k, z:cz+Math.sin(a)*rz*k, y:cy-ry*R.range(0.06,0.26),
+      const a=ph+i/nl*TAU+R.range(-0.2,0.2), k=R.range(0.54,0.74), s=R.range(0.33,0.46);
+      lobes.push({ x:cx+Math.cos(a)*rx*k, z:cz+Math.sin(a)*rz*k, y:cy-ry*R.range(0.02,0.40),
                    rx:rx*s, rz:rz*s*1.08, ry:ry*R.range(0.62,0.86) });
     }
     const field=(x,z,out)=>{
@@ -2438,9 +2439,9 @@ function buildTree(seed){
       if (!ok) continue;
       const dome=V3(f.nx,f.ny,f.nz).normalize();
       // shoots on a pine stand up. at the rim they lean out, then lift again
-      const dir=V3(dome.x*0.85+R.gauss()*0.11, dome.y*0.55+0.62, dome.z*0.85+R.gauss()*0.11).normalize();
+      const dir=V3(dome.x*0.95+R.gauss()*0.16, dome.y*0.55+0.55, dome.z*0.95+R.gauss()*0.16).normalize();
       const rel=sat((p.y+0.007-(cy-ry*0.35))/(ry*1.35));
-      put(p,dir,dome,0.26+0.74*Math.pow(rel,1.1)*(0.5+0.5*f.h),lerp(0.82,1.06,f.h)*R.range(0.92,1.08));
+      put(p,dir,dome,0.26+0.74*Math.pow(rel,1.0)*(0.20+0.80*Math.pow(f.h,1.3)),lerp(0.76,1.06,f.h)*R.range(0.84,1.14));
     }
     TREE.pads.push({ c:V3(cx,cy+ry*0.4,cz), ex:rx, ez:rz, ey:ry });
   }
@@ -3129,6 +3130,8 @@ void main(){
   float fresh = smoothstep(0.62, 1.0, occ) * (0.35 + 0.65*vFlower.x);
   alb = mix(alb, uNeedleYoung, fresh*0.62*smoothstep(0.1,0.7,t));
   alb *= 0.80 + 0.40*vFlower.w;
+  // no two shoots agree on green: blue in the shade, olive and gold in the sun
+  alb *= mix(vec3(0.78,0.96,1.30), vec3(1.42,1.06,0.62), clamp(vFlower.x*0.55 + occ*0.55 - 0.05, 0.0, 1.0));
   // each blade: a dark keel, two pale lines of stomata, a horny yellow point
   float ax = abs(vUv.x - 0.5)*2.0;
   alb *= 0.84 + 0.42*smoothstep(0.15,0.45,ax)*smoothstep(0.95,0.60,ax);
@@ -3419,6 +3422,45 @@ varying vec2 vUv;
 varying vec4 vExtra;
 varying float vDist;
 
+/* 円窓 — the round window. a hole in the back wall onto three ridges and their
+   mist, each at its own distance, so the view slides as you walk around. */
+uniform vec3 uVista[4];     // mist, upper sky, near ridge, sun or moon
+const vec3 WIN = vec3(0.108, 0.590, 0.318);   // centre x, y, radius
+const float WALL_Z = -0.68;
+float vn_(vec2 p){
+  vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(hash12_(i),hash12_(i+vec2(1,0)),f.x),mix(hash12_(i+vec2(0,1)),hash12_(i+vec2(1,1)),f.x),f.y);
+}
+float ridge_(float x, float s){
+  return 0.58*vn_(vec2(x,s)) + 0.27*vn_(vec2(x*2.3,s+7.0)) + 0.10*vn_(vec2(x*5.1,s+3.0)) + 0.05*vn_(vec2(x*13.0,s+9.0));
+}
+vec3 vista_(vec3 P, vec3 rd){
+  float k = 1.0/max(-rd.z, 0.05);
+  vec2 d = rd.xy*k;
+  float up = (P.y + d.y*1.2 - WIN.y)/WIN.z;
+  vec3 col = mix(uVista[0], uVista[1], smoothstep(-0.15, 1.15, up));
+  // long, slow cloud
+  float cl = vn_(vec2((P.x+d.x*3.0)*3.0, (P.y+d.y*3.0)*15.0)) * vn_(vec2((P.x+d.x*3.0)*8.0+4.0, (P.y+d.y*3.0)*26.0));
+  col += uVista[0]*0.30*smoothstep(0.18,0.62,cl)*smoothstep(-0.1,0.6,up);
+  vec2 sd = (d - vec2(-0.0165, 0.0010))/0.0105;
+  float r = length(sd);
+  col += uVista[3]*(smoothstep(1.06, 0.94, r) + 0.10*exp(-r*0.42) + 0.035*exp(-r*0.12));
+  for (int i=0;i<3;i++){
+    float fi = float(i), z = 2.6 - fi*0.95;
+    float x = P.x + d.x*z, y = P.y + d.y*z;
+    float h = WIN.y - 0.040 - fi*0.085 + (0.30-0.045*fi)*(ridge_(x*(3.4+fi*1.1)+fi*9.1+1.7, fi*5.0)-0.5);
+    // the nearest ridge is close enough to have a tree line
+    if (i == 2) h += (0.0045*vn_(vec2(x*120.0, 2.0)) + 0.0050*vn_(vec2(x*310.0, 6.0)))*smoothstep(0.15, 0.75, vn_(vec2(x*17.0, 8.0)));
+    float m = smoothstep(-0.0016, 0.0016, h - y);
+    // mist lies level in the valleys, whatever the ridge above it does
+    float lie = WIN.y - 0.075 - fi*0.090;
+    float w = 0.030*(vn_(vec2(x*4.0, fi*3.0+20.0)) - 0.5) + 0.012*(vn_(vec2(x*11.0, y*60.0)) - 0.5);
+    float fog = clamp(0.64 - 0.30*fi + 0.90*smoothstep(0.075, -0.085, y - lie + w), 0.0, 1.0);
+    col = mix(col, mix(uVista[2], uVista[0]*(0.86-0.10*fi), fog), m);
+  }
+  return col;
+}
+
 vec3 bumpFromMap(sampler2D t, vec2 uvc, vec2 tsz, float amt, vec3 N, vec3 P, int chan){
   vec3 dp1 = dFdx(P), dp2 = dFdy(P);
   vec2 du1 = dFdx(uvc), du2 = dFdy(uvc);
@@ -3485,7 +3527,8 @@ void main(){
   alb = srgb2lin_(cl.rgb) * uTint;
   // backdrop only: painted lighter behind the canopy, falling away to the corners
   vec2 hd = (vWorld.xy - vec2(0.02, 0.62)) / vec2(0.80, 0.62);
-  alb *= mix(1.0, 0.035 + 0.40*exp(-dot(hd,hd)*1.25), uParams2.w);
+  alb *= mix(1.0, 0.024 + 0.135*exp(-dot(hd,hd)*1.1), uParams2.w);
+  alb *= mix(vec3(1.0), vec3(0.86,0.97,1.06), uParams2.w);
   cav = mix(1.0, cl.a, 0.8);
   N = bumpFromMap(uMap, uvc, vec2(1.0/384.0), 1.6, N, vWorld, 3);
 #elif defined(MODE_TATAMI)
@@ -3532,6 +3575,45 @@ void main(){
   vec3 col = shadeSurface(vWorld, N, V, alb, rough, metal, ao, cav, trans, tint, spec, 1.0);
 #ifdef EMISSIVE
   col += uEmissive * emissMod;
+#endif
+#ifdef MODE_CLAY
+  if (uParams2.w > 0.5 && vWorld.z < WALL_Z + 0.02){
+    vec2 q = vWorld.xy - WIN.xy;
+    float d = length(q), aa = fwidth(d) + 1e-5;
+    vec3 rd = -V;
+    // the wall is thick: look past its near edge and you see the reveal
+    float t = 0.045/max(-rd.z, 0.05);
+    float d2 = length(q + rd.xy*t);
+    vec3 view = d < WIN.z + aa*2.0 ? vista_(vWorld, rd) : vec3(0.0);   // most of the wall never pays
+    vec3 reveal = uVista[0]*mix(0.10, 0.34, smoothstep(WIN.z, WIN.z+0.012, d2));
+    view = mix(view, reveal, smoothstep(-aa, aa, d2 - WIN.z));
+    // a thin lacquered ring, and the glow it lets onto the plaster
+    float rim = smoothstep(0.0085+aa, 0.0085, abs(d - WIN.z - 0.0065));
+    col += uVista[0]*(0.075*exp(-max(d-WIN.z,0.0)*8.0));
+    col = mix(col, uVista[0]*(0.012 + 0.10*smoothstep(0.004, -0.002, d-WIN.z)), rim);
+    col = mix(view, col, smoothstep(-aa, aa, d - WIN.z));
+  }
+#endif
+#ifdef GLOSS
+  {
+    // the oiled board gives the window back, soft, except where the pot stands
+    vec3 R = reflect(-V, normalize(vec3(N.x*0.10, 1.0, N.z*0.10)));
+    if (R.z < -0.02 && vNrm.y > 0.5){
+      vec3 h = vWorld + R*((WALL_Z - vWorld.z)/R.z);
+      vec2 q = (h.xy - WIN.xy)*vec2(1.0, 0.82);
+      float g = smoothstep(WIN.z+0.075, WIN.z-0.085, length(q));
+      vec2 o = (vWorld.xz - POTC.xy)/POTC.zw, w = R.xz/POTC.zw;
+      float A = dot(w,w), B = dot(o,w), C = dot(o,o) - 1.0, D = B*B - A*C;
+      float hit = D > 0.0 ? (-B - sqrt(D))/A : -1.0;
+      float free = hit > 0.0 ? smoothstep(0.030, 0.080, R.y*hit) : 1.0;
+      free = mix(1.0, free, smoothstep(0.0, 0.42, D/max(A, 1e-5)));
+      if (C < 0.0) free = 0.0;
+      free *= 1.0 - 0.45*exp(-pow((h.x-WIN.x)/0.10, 2.0));            // the trunk, roughly
+      vec3 c = mix(uVista[2]*1.6, uVista[0], smoothstep(-0.30, 0.15, (h.y-WIN.y)/WIN.z));
+      float F = 0.04 + 0.96*pow(1.0 - max(dot(V, vec3(0.0,1.0,0.0)), 0.0), 5.0);
+      col += c*g*free*F*GLOSS*(0.75+0.5*texture2D(uMap, uvc).a);
+    }
+  }
 #endif
   gl_FragColor = vec4(col, vDist);
 }
@@ -3595,6 +3677,8 @@ function makeStdMaterial(mode, o){
   if (o.instanced) defs.INSTANCED = '1';
   if (o.sheen !== undefined) defs.SHEEN = o.sheen.toFixed(3);
   if (o.twoSided)  defs.TWO_SIDED = '1';
+  if (o.gloss) defs.GLOSS = o.gloss.toFixed(3);
+  if (o.gloss) defs.POTC = 'vec4(0.1320, -0.3450, 0.1950, 0.1330)';
   if (o.emissive)  defs.EMISSIVE = '1';
   const m = new THREE.ShaderMaterial({
     uniforms: litUniforms({
@@ -4289,8 +4373,8 @@ function buildRoom(){
   const ped = new THREE.Mesh(
     xform(boxGeo(PED.w*2.0, POT_Y, PED.d*2.0, 5.0, 0.9), PED.x, POT_Y*0.5, PED.z),
     makeStdMaterial('WOOD', {          // one dark, oiled board: quiet, but it takes a reflection
-      map: TEX.wood, rough: 0.46, sheen: 0.025,
-      tint: new THREE.Vector3(0.050, 0.040, 0.034), uvx:0.35, uvy:1.0, bump:0.35, aoStrength: 0.55
+      map: TEX.wood, rough: 0.46, sheen: 0.025, gloss: 1.25,
+      tint: new THREE.Vector3(0.036, 0.027, 0.022), uvx:0.35, uvy:1.0, bump:0.35, aoStrength: 0.55
     }));
   ped.name='pedestal'; ped.userData.depthMaterial = staticDepthMaterial(false);
   G.add(ped);
@@ -4299,8 +4383,8 @@ function buildRoom(){
   const fl = new THREE.Mesh(
     xform(planeGeo(W*1.8, D*2.0, 1, 1, 0.9), cx, 0.0005, cz+0.12, -Math.PI*0.5, 0, 0),
     makeStdMaterial('CLAY', {
-      map: TEX.clay, rough: 0.92,
-      tint: new THREE.Vector3(0.060, 0.058, 0.055), uvx:0.28, uvy:0.28, aoStrength: 0.30
+      map: TEX.clay, rough: 0.92, sheen: 0.020,
+      tint: new THREE.Vector3(0.0070, 0.0066, 0.0062), uvx:0.28, uvy:0.28, aoStrength: 0.30
     }));
   fl.name='studioFloor'; fl.userData.depthMaterial = staticDepthMaterial(false);
   fl.userData.noShadow = true;
@@ -5243,6 +5327,11 @@ void main(){
   c += vec3(1.0, 0.30, 0.17) * pow(halMask, 1.55) * uHalation;
 
   c = aces(c);
+  // the print: a gentle shoulder of contrast, cool in the shade, warm in light
+  float gl = luma_(c);
+  c = mix(vec3(gl), c, 1.08);
+  c *= mix(vec3(0.93,0.99,1.09), vec3(1.035,1.0,0.955), smoothstep(0.02, 0.45, gl));
+  c = clamp(mix(c, c*c*(3.0-2.0*c), 0.16), 0.0, 1.0);
   c = lin2srgb(c);
 
   // grain AFTER the transfer curve and weighted to the midtones. before it,
@@ -6587,6 +6676,7 @@ function applyLightState(a, b, t){
   LU.uPracPower.value = prac * 0.185;
   LU.uPracCol.value.set(PRACTICAL_COL[0], PRACTICAL_COL[1], PRACTICAL_COL[2]);
 
+  setVista(a, b, t, lerp(a.exposure, b.exposure, t));
   const exposure = lerp(a.exposure, b.exposure, t) * Math.pow(2.0, APP.evTrim);
   APP.post.U.exposure.value = exposure;
 
@@ -6607,7 +6697,14 @@ function applyExposure(){
   const a = LIGHTING.states[f ? f.from : APP.presetIdx];
   const b = LIGHTING.states[f ? f.to : APP.presetIdx];
   const t = f ? f.t : 1.0;
-  APP.post.U.exposure.value = lerp(a.exposure, b.exposure, t) * Math.pow(2.0, APP.evTrim);
+  const e = lerp(a.exposure, b.exposure, t);
+  APP.post.U.exposure.value = e * Math.pow(2.0, APP.evTrim);
+  setVista(a, b, t, e);
+}
+// the view outside is authored as it should look, so the meter is divided out
+function setVista(a, b, t, e){
+  for (let i=0;i<4;i++) for (let k=0;k<3;k++) LU.uVista.value[i].setComponent(k,
+    lerp(a.preset.vista[i][k], b.preset.vista[i][k], t) / e);
 }
 APP.applyExposure = applyExposure;
 APP.applySH = function(){
