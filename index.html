@@ -361,8 +361,8 @@ const CFG = {
   mobile: MOBILE,
   // counts that the governor is forbidden to touch
   blossoms:      MOBILE ? 6000 : 12500,  // fuller pads again — the ref reads as solid green cushions
-  granules:      MOBILE ? 100  : 200,    // a sowing of pale pebbles, not a paved floor
-  mossTufts:     MOBILE ? 900  : 2500,
+  granules:      MOBILE ? 50   : 90,    // a sowing of pale pebbles, not a paved floor
+  mossTufts:     MOBILE ? 3000 : 9000,
   petalPool:     MOBILE ? 260  : 520,
   newLeaves:     0,
   // quality dials the governor MAY walk
@@ -477,16 +477,16 @@ function fbm3(x,y,z,oct){
 /* periodic worley — glaze crazing, moss cells, akadama facets */
 function pworley(x,y,px,py){
   const xi=Math.floor(x), yi=Math.floor(y);
-  let d1=1e9, d2=1e9;
+  let d1=1e9, d2=1e9, id=0;
   for(let j=-1;j<=1;j++) for(let i=-1;i<=1;i++){
     const cx=xi+i, cy=yi+j;
     const wx=((cx%px)+px)%px, wy=((cy%py)+py)%py;
     const fx=cx + hash2i(wx,wy), fy=cy + hash2i(wy+91,wx+17);
     const dx=fx-x, dy=fy-y;
     const d=dx*dx+dy*dy;
-    if(d<d1){ d2=d1; d1=d; } else if(d<d2){ d2=d; }
+    if(d<d1){ d2=d1; d1=d; id=hash2i(wx*13+5,wy*7+29); } else if(d<d2){ d2=d; }
   }
-  return { f1:Math.sqrt(d1), f2:Math.sqrt(d2), edge:Math.sqrt(d2)-Math.sqrt(d1) };
+  return { f1:Math.sqrt(d1), f2:Math.sqrt(d2), edge:Math.sqrt(d2)-Math.sqrt(d1), id };
 }
 
 /* ---- colour helpers (author in sRGB hex, three converts to linear) ------- */
@@ -553,94 +553,67 @@ function mkTex(data, w, h, opts){
    it. This is why lenticels stay horizontal no matter which way the branch
    points, and why fissures stay parallel to the axis. Both maps tile.
    -------------------------------------------------------------------------- */
-const BARK_W = 320, BARK_H = 640;
+const BARK_W = MOBILE ? 320 : 512, BARK_H = BARK_W*2;
 function buildBark(){
   const N = BARK_W*BARK_H;
   const col = new Uint8Array(N*4);
   const dat = new Uint8Array(N*4);
-  const PU = 8, PV = 16;                       // noise periods -> exact tiling
-
-  // three base bark tones, blended by a large slow blotch field
-  const t0 = [0,0,0], t1 = [0,0,0], t2 = [0,0,0], lich = [0,0,0], fis = [0,0,0], len = [0,0,0];
-  hexToLinear(0x5c4e42, t0);   // grey-brown scale plate
-  hexToLinear(0x87684d, t1);   // warm scale crest, catches the light
-  hexToLinear(0x342a20, t2);   // damp shade
-  hexToLinear(0x7d7a62, lich); // pale lichen
-  hexToLinear(0x1d1710, fis);  // furrow floor
-  hexToLinear(0x2c2118, len);  // lenticel
-
+  const lin = (h) => { const a=[0,0,0]; hexToLinear(h,a); return a; };
+  const cGrey=lin(0x7b726a), cWarm=lin(0x75614f), cDark=lin(0x3d342e), cRust=lin(0x5f3f2d),
+        cFis=lin(0x17110d), cLich=lin(0x8d9080);
+  /* Old black-pine bark is not a cracked tile. It is stacked cork: thick plates
+     stretched along the stem, deep furrows between them, and on each plate a
+     terrace of thin flakes shedding at the edges. Three tiers of cells, each
+     one riding on the tier below. */
+  const PU=11, PV=15;                       // plates round the stem / along v
   for (let y=0;y<BARK_H;y++){
-    const v = y/BARK_H;
+    const v=y/BARK_H;
     for (let x=0;x<BARK_W;x++){
-      const u = x/BARK_W;
-      const i = (y*BARK_W+x);
+      const u=x/BARK_W, i=y*BARK_W+x;
+      const wx=(pfbm2(u*12,v*24,12,24,4)-0.5), wy=(pfbm2(u*12+3.7,v*24+9.1,12,24,4)-0.5);
+      const A=pworley(u*PU+wx*1.5, v*PV+wy*1.3, PU, PV);
+      const B=pworley(u*22+wx*2.2, v*40+wy*2.4, 22, 40);
+      const D=pworley(u*52+wx*3.0, v*84+wy*3.0, 52, 84);
+      const n1=pfbm2(u*30,v*60,30,60,3);
+      const furrow=Math.pow(sat(1.0-(A.edge+(n1-0.5)*0.10)/0.30),1.25);
+      const split =Math.pow(sat(1.0-B.edge/0.20),1.5)*(1.0-furrow);
+      const flake =Math.pow(sat(1.0-D.edge/0.22),1.4)*(1.0-furrow);
+      const lvl =(B.id-0.5), lvl2=(D.id-0.5);
+      const crown=smooth(0.0,0.42,A.edge);        // flat-topped, not domed
+      const grit=pfbm2(u*104,v*208,104,208,2)-0.5;
+      const h=sat(0.56 + crown*0.10 + (A.id-0.5)*0.26 + lvl*0.26 + lvl2*0.10 - split*0.24 - flake*0.08 + grit*0.025) * (1.0-furrow*0.95);
 
-      // --- pine bark: polygonal scales split by deep furrows --------------
-      const fx = u*PU, fy = v*PV;
-      const warp  = (pfbm2(fx*0.9, fy*0.9, PU, PV, 3)-0.5)*0.65;
-      const cell  = pworley(fx*3.0 + warp*3.0, fy*3.0 + warp*3.0, PU*3, PV*3);
-      let fissure = Math.pow(sat(1.0 - cell.edge/0.19), 1.7);   // 0 plate .. 1 furrow
-      // fine checking inside each scale
-      const crack = Math.pow(sat(pridge2(fx*6.5+warp*2.0, fy*2.6, PU*6, PV*3, 3)-0.55)*2.4, 1.7);
-      fissure = sat(fissure*0.90 + crack*0.22);
-      // each scale bulges slightly in its centre — a platelet, not a tile
-      const plate = sat(1.0 - cell.f1*1.25);
-
-      // --- lenticels: nearly absent on old pine bark ----------------------
-      const lu = u*PU*0.9, lv = v*PV*3.4;
-      const lrow = Math.floor(lv + pfbm2(lu*0.7, v*PV*0.4, PU, PV, 2)*1.6);
-      const jitter = hash2i(lrow*7|0, 3);
-      const lyc = (lrow + 0.5 + (jitter-0.5)*0.7);
-      const dv = Math.abs(lv - lyc);
-      const seg = Math.floor(lu*2.6 + hash2i(lrow, 11)*9.0);
-      const segOn = hash2i(seg|0, lrow|0) > 0.42 ? 1 : 0;
-      const segPh = hash2i(seg+31|0, lrow+5|0);
-      const halfW = 0.16 + segPh*0.19;
-      const lent = segOn * sat(1.0 - dv/0.30) * sat(1.0 - Math.abs(((lu*2.6+hash2i(lrow,11)*9.0)%1.0)-0.5)/0.44);
-      const lenticel = Math.pow(lent, 1.5) * (1.0 - fissure*0.7) * (0.55 + 0.45*segPh) * halfW/0.25 * 0.28;
-
-      // --- blotch / lichen / weathering ----------------------------------
-      const blot = pfbm2(fx*0.42, fy*0.32, PU, PV, 4);
-      const lichm = sat((pfbm2(fx*1.7+13.0, fy*0.9+7.0, PU*2, PV, 4)-0.55)*4.2) * sat(fissure*1.6+0.15) * 0.85;
-      const grit = pfbm2(fx*13.0, fy*13.0, PU*13, PV*13, 2);
-
-      // --- albedo ---------------------------------------------------------
-      let r,g,b;
-      const m = sat(blot*1.5-0.28);
-      r = lerp(t2[0], t1[0], m); g = lerp(t2[1], t1[1], m); b = lerp(t2[2], t1[2], m);
-      r = lerp(r, t0[0], 0.45); g = lerp(g, t0[1], 0.45); b = lerp(b, t0[2], 0.45);
-      // fissure darkening (cavity)
-      const fk = fissure*0.86;
-      r = lerp(r, fis[0], fk); g = lerp(g, fis[1], fk); b = lerp(b, fis[2], fk);
-      // lenticel
-      r = lerp(r, len[0], lenticel*0.8); g = lerp(g, len[1], lenticel*0.8); b = lerp(b, len[2], lenticel*0.8);
-      // a hairline pale lip above each lenticel — reads as raised corky tissue
-      const lip = sat(1.0 - Math.abs((lv-lyc)+0.30)/0.16) * segOn * 0.5;
-      r += lip*0.06; g += lip*0.055; b += lip*0.045;
-      // lichen
-      r = lerp(r, lich[0], lichm); g = lerp(g, lich[1], lichm); b = lerp(b, lich[2], lichm);
-      // grit
-      const gk = (grit-0.5)*0.10;
-      r += gk; g += gk*0.95; b += gk*0.85;
-
-      col[i*4+0] = linToSrgbByte(r);
-      col[i*4+1] = linToSrgbByte(g);
-      col[i*4+2] = linToSrgbByte(b);
-      col[i*4+3] = 255;
-
-      // --- data: R height, G roughness, B cavity AO, A moss affinity ------
-      const height = sat(1.0 - fissure*0.94 + plate*0.12 + lenticel*0.10 + (grit-0.5)*0.06);
-      const rough  = sat(0.66 + fissure*0.22 + lichm*0.14 - lenticel*0.10 + (grit-0.5)*0.12);
-      const cav    = sat(1.0 - fissure*0.80 - lichm*0.12);
-      const mossA  = sat(fissure*1.15 - 0.15 + (pfbm2(fx*0.9+5.0, fy*0.7+2.0, PU, PV, 3)-0.5)*0.7);
-      dat[i*4+0] = (height*255)|0;
-      dat[i*4+1] = (rough*255)|0;
-      dat[i*4+2] = (cav*255)|0;
-      dat[i*4+3] = (mossA*255)|0;
+      const m=sat(0.5+lvl*0.9+(n1-0.5)*0.8);
+      const blot=pfbm2(u*4+1.3,v*8+5.0,4,8,4);
+      const lich=sat((pfbm2(u*12+3.0,v*24+7.0,12,24,4)-0.60)*5.0)*(1.0-furrow)*0.38;
+      const edge=sat(furrow*2.2)*(1.0-sat((furrow-0.45)*2.4));   // fresh rust where plates part
+      for (let c=0;c<3;c++){
+        let q=lerp(cGrey[c],cWarm[c],m);
+        q=lerp(q,cDark[c],sat(0.95-blot*1.6)*0.6);
+        q=lerp(q,cRust[c],sat(edge*0.45+split*0.30));
+        q=lerp(q,cFis[c],sat(Math.pow(furrow,1.4)*1.05));
+        q=lerp(q,cLich[c],lich);
+        q*=1.0+grit*0.55+lvl2*0.30;
+        col[i*4+c]=linToSrgbByte(Math.max(0,q));
+      }
+      col[i*4+3]=255;
+      dat[i*4+0]=(h*255)|0;
+      dat[i*4+1]=(sat(0.80+furrow*0.14-crown*0.06+grit*0.10)*255)|0;
+      dat[i*4+2]=(sat(1.0-furrow*0.80-split*0.30-flake*0.12)*255)|0;
+      dat[i*4+3]=(sat(furrow*1.15-0.15+(blot-0.5)*0.7)*255)|0;
     }
   }
   TEX.barkColor = mkTex(col, BARK_W, BARK_H, {aniso:12});
   TEX.barkData  = mkTex(dat, BARK_W, BARK_H, {aniso:12});
+}
+/* the CPU reads the very texture the shader does, so the displaced silhouette
+   and the shaded relief agree on where a furrow is */
+function barkHeight(u, v){
+  const d=TEX.barkData.image.data;
+  const x=(u-Math.floor(u))*BARK_W-0.5, y=(v-Math.floor(v))*BARK_H-0.5;
+  const x0=Math.floor(x), y0=Math.floor(y), fx=x-x0, fy=y-y0;
+  const at=(a,b)=>d[((((b%BARK_H)+BARK_H)%BARK_H)*BARK_W+(((a%BARK_W)+BARK_W)%BARK_W))*4]/255;
+  return lerp(lerp(at(x0,y0),at(x0+1,y0),fx), lerp(at(x0,y0+1),at(x0+1,y0+1),fx), fy);
 }
 
 /* --------------------------------------------------------------------------
@@ -1318,7 +1291,7 @@ const PRESETS = [
     practical:0.0, evBias:-0.38, uiDark:true },
   { id:'hiru',   kanji:'昼', romaji:'hiru',
     L: 20.0, tint:[0.93,0.955,1.00], grad: 0.22, warmFoot:0.06,
-    practical:0.0, evBias:-0.22, uiDark:true },
+    practical:0.0, evBias: 0.18, uiDark:true },
   { id:'yugure', kanji:'夕', romaji:'yugure',
     L:  6.6, tint:[1.00,0.665,0.395], grad: 0.62, warmFoot:0.52,
     practical:0.22, evBias:-0.66, uiDark:true },
@@ -1892,6 +1865,10 @@ vec4 packD_(float v){
 
 /* ---- the one surface shading assembly ----------------------------------- */
 GL.SHADE = `
+// foliage borrows its normals from the cloud, so grazing highlights are not real
+#ifndef SHEEN
+#define SHEEN 1.0
+#endif
 vec3 shadeSurface(vec3 P, vec3 N, vec3 V, vec3 albedo, float rough, float metal,
                   float ao, float cavity, float trans, vec3 transTint,
                   float specScale, float shadowMul){
@@ -1934,7 +1911,7 @@ vec3 shadeSurface(vec3 P, vec3 N, vec3 V, vec3 albedo, float rough, float metal,
       vec3 H = normalize(V + L);
       float NoH = max(dot(N, H), 0.0);
       float VoH = max(dot(V, H), 0.0);
-      outc += dGGX_(NoH, aP) * vSmith_(NoV, NoL, a) * fSchlick_(f0, VoH) * nrm * Ekey * sh;
+      outc += dGGX_(NoH, aP) * vSmith_(NoV, NoL, a) * fSchlick_(f0, VoH) * nrm * Ekey * sh * SHEEN;
     }
   }
 
@@ -1944,6 +1921,22 @@ vec3 shadeSurface(vec3 P, vec3 N, vec3 V, vec3 albedo, float rough, float metal,
     float phase = pow(clamp(dot(-V, Lc) * 0.5 + 0.5, 0.0, 1.0), 3.4);
     outc += dalb * transTint * Eb * RECIP_PI * trans * (0.30 + 1.15 * phase) * mix(1.0, sh, 0.40);
   }
+
+#ifdef RIM
+  // the kicker: a second, narrow window high behind the tree on the far side
+  // from the shoji. it only exists for the tree, and it is what lifts the
+  // canopy off the wall.
+  {
+    vec3 L = vec3(0.560, 0.620, -0.550);
+    vec3 E = uKeyRad * vec3(1.0,0.90,0.70) * 1.25 * ao;
+    float nl = dot(N, L);
+    outc += dalb * RECIP_PI * E * max(nl, 0.0);
+    outc += dalb * transTint * RECIP_PI * E * trans * max(0.25 - nl*0.75, 0.0);
+    vec3 H = normalize(V + L);
+    outc += dGGX_(max(dot(N,H),0.0), max(rough*rough,0.02)) * vSmith_(NoV, max(nl,1e-3), max(rough*rough,0.02))
+          * fSchlick_(f0, max(dot(V,H),0.0)) * E * max(nl,0.0) * SHEEN;
+  }
+#endif
 
   if (uPracPower > 0.0){
     vec3 pv = uPracPos - P;
@@ -2039,10 +2032,10 @@ function litDefines(extra){
 
 /* ============================================================================
    SECTION 05 — SKELETON: PINUS THUNBERGII, MOYOGI
-   Trunk changes direction four times, each turn tighter than the last. Roots
-   break the soil and radiate. Caliper falls 11:1 from nebari to apex. Twigs
-   kink at every node because that is what this cultivar does, and the kink is
-   free character. Flowers and twigs mass into flat pads with air between them.
+   The trunk line, the branches and the foliage clouds are authored in the
+   tables below; randomness only roughens them. Roots break the soil and
+   radiate, one dead branch is kept as jin, and its scar runs down as shari.
+   Edit TRUNK_CP / BRANCHES / CROWN to restyle the tree.
 
    The sway weight baked here is structural compliance, integral of ds/r^3
    along the path from the root. It is continuous across every joint by
@@ -2057,41 +2050,99 @@ const TREE = {
   stats:   {}
 };
 
-const TRUNK_R_BASE = 0.0212;
-const TRUNK_R_APEX = 0.0018;
-const TREE_H       = 0.452;
+const TRUNK_R_BASE = 0.0345;
+const TRUNK_R_APEX = 0.0026;
+const TREE_H       = 0.405;
 
-/* trunk control polyline. lateral swing decreases monotonically as it rises. */
+/* The line of the tree, seen from the front (x right, y up, z toward you).
+   It is drawn, not rolled: every bend is tighter than the one beneath it and
+   the apex comes home over the base, leaning a little toward the viewer. */
 const TRUNK_CP = [
   [ 0.000, 0.000,  0.000],
-  [ 0.038, 0.058,  0.015],
-  [ 0.002, 0.128,  0.040],
-  [ 0.036, 0.196,  0.021],
-  [ 0.012, 0.258, -0.006],
-  [ 0.034, 0.314,  0.011],
-  [ 0.020, 0.366,  0.026],
-  [ 0.028, 0.414,  0.017],
-  [ 0.023, 0.452,  0.022]
+  [ 0.007, 0.022,  0.001],
+  [ 0.026, 0.047,  0.004],
+  [ 0.047, 0.084,  0.010],
+  [ 0.036, 0.128,  0.012],
+  [-0.008, 0.170,  0.002],
+  [-0.031, 0.214, -0.006],
+  [-0.012, 0.258, -0.004],
+  [ 0.017, 0.294,  0.004],
+  [ 0.019, 0.330,  0.010],
+  [ 0.000, 0.362,  0.012],
+  [-0.006, 0.386,  0.012],
+  [ 0.002, 0.405,  0.014]
+];
+
+/* Every primary branch is authored too: where it leaves the trunk (by height),
+   the line it takes, its caliper, and the foliage clouds it carries.
+   A cloud is [x, y, z, radius along the front, radius in depth, height].
+   One long falling branch on the left carries the composition; the right side
+   answers it higher and shorter; the back branches exist to give depth. */
+const BRANCHES = [
+  { y:0.176, r:0.0112, line:[[-0.052,0.194,0.010],[-0.094,0.170,0.024],[-0.136,0.171,0.018],[-0.184,0.136,0.030],[-0.232,0.119,0.026]],
+    pads:[[-0.230,0.126,0.026,0.066,0.050,0.031],[-0.146,0.176,-0.004,0.054,0.046,0.028],[-0.108,0.150,0.060,0.037,0.034,0.020]] },
+  { y:0.112, r:0.0092, line:[[0.086,0.135,0.008],[0.118,0.126,0.022],[0.152,0.142,0.018],[0.184,0.137,0.022]],
+    pads:[[0.172,0.146,0.020,0.056,0.046,0.028],[0.122,0.144,-0.034,0.038,0.034,0.020]] },
+  { y:0.206, r:0.0080, line:[[-0.012,0.222,-0.040],[0.018,0.222,-0.072],[0.046,0.230,-0.096]],
+    pads:[[0.042,0.234,-0.092,0.064,0.044,0.027]] },
+  { y:0.232, r:0.0078, line:[[-0.062,0.250,0.004],[-0.092,0.243,-0.010],[-0.130,0.252,-0.004]],
+    pads:[[-0.124,0.258,-0.002,0.057,0.046,0.028]] },
+  { y:0.286, r:0.0070, line:[[0.044,0.281,0.010],[0.074,0.259,0.018],[0.116,0.255,0.012]],
+    pads:[[0.110,0.260,0.012,0.058,0.047,0.028]] },
+  { y:0.306, r:0.0056, line:[[0.004,0.324,-0.032],[-0.026,0.327,-0.062]],
+    pads:[[-0.026,0.332,-0.062,0.052,0.040,0.024]] },
+  { y:0.332, r:0.0052, line:[[-0.018,0.340,0.014],[-0.040,0.332,0.020],[-0.066,0.335,0.016]],
+    pads:[[-0.062,0.339,0.015,0.046,0.040,0.024]] },
+  { y:0.350, r:0.0044, line:[[0.036,0.358,0.012],[0.056,0.346,0.014],[0.076,0.349,0.010]],
+    pads:[[0.074,0.352,0.008,0.042,0.037,0.022]] }
+];
+const CROWN = [ // the head is three clouds that have grown into one
+  [ 0.002, 0.398, 0.010, 0.050, 0.044, 0.034],
+  [-0.034, 0.380, 0.020, 0.034, 0.032, 0.022],
+  [ 0.038, 0.377, 0.006, 0.032, 0.032, 0.021]
+];
+
+/* jin — a branch that died and was kept. stripped, silvered, broken off. */
+const JIN = [
+  { y:0.222, r:0.0062, line:[[0.006,0.222,0.016],[0.030,0.210,0.028],[0.050,0.222,0.034],[0.071,0.217,0.036]] },
+];
+const JIN_FORKS = [ // [index along the jin 0..1, end offset, radius]
+  [0.56, [0.012, 0.026, 0.008], 0.0022], [0.78, [0.016,-0.016, 0.006], 0.0014]
 ];
 
 function trunkRadius(t){
-  const r = TRUNK_R_APEX + (TRUNK_R_BASE - TRUNK_R_APEX) * Math.pow(1.0 - t, 1.42);
+  const r = TRUNK_R_APEX + (TRUNK_R_BASE - TRUNK_R_APEX) * Math.pow(1.0 - t, 1.22);
   // A nebari swells over several centimetres. Decaying it over ~15 mm makes a
   // thin flange that flares out and snaps back, which reads as a curled lip
   // rather than a root buttress.
-  const flare = 1.0 + 0.95 * Math.exp(-t * 14.0);
+  const flare = 1.0 + 0.62 * Math.exp(-t * 13.0);
   return r * flare;
 }
 
+/* shari — the strip of dead wood running down from the jin. returns 0..1 for a
+   point on the trunk at height t and world azimuth az (front is +PI/2). */
+function shariMask(t, az){
+  if (t < 0.09 || t > 0.60) return 0;
+  const c  = 1.02 + 0.42*Math.sin(t*9.5 + 0.6);
+  const hw = (0.12 + 0.34*smooth(0.09,0.40,t)) * smooth(0.60,0.50,t)
+           * (0.84 + 0.32*noise3(t*26, 3.3, 1.7));
+  const d  = Math.abs(((az - c + Math.PI*3)%TAU) - Math.PI);
+  return smooth(hw, hw*0.70, d) * smooth(0.09,0.16,t);
+}
+
 /* ---- rotation-minimising frames along a polyline ------------------------- */
-function frames(pts){
+function frames(pts, rooted){
   const n = pts.length;
   const T = [], N = [], B = [];
   for (let i=0;i<n;i++){
     const a = pts[Math.max(0,i-1)], b = pts[Math.min(n-1,i+1)];
     const t = new THREE.Vector3().subVectors(b,a);
     if (t.lengthSq() < 1e-14) t.set(0,1,0);
-    T.push(t.normalize());
+    t.normalize();
+    // a trunk meets the ground in level sections, however hard it leans just
+    // above it. tilt the wide basal rings and one edge lifts clear of the soil.
+    if (rooted) t.lerp(new THREE.Vector3(0,1,0), 1.0 - smooth(0.0, 0.075, pts[i].y)).normalize();
+    T.push(t);
   }
   // seed
   let ref = new THREE.Vector3(0,1,0);
@@ -2137,7 +2188,7 @@ function pushStrand(pts, radii, sStart, cStart, order, radial, kind, opts){
   }
   const st = {
     id:_sid++, pts, radii, sArc, comp, order, radial, kind,
-    wire: opts.wire || 0, scar: opts.scar || null, junction: opts.junction || null,
+    dead: opts.dead || 0, wrap: opts.wrap || 1,
     uOff: opts.uOff || 0,
     crotch: opts.crotch === undefined ? 1.0 : opts.crotch,
     parentR: opts.parentR || radii[0], lobes: opts.lobes || null,
@@ -2155,655 +2206,237 @@ function buildTree(seed){
   TREE.leaves.length = 0;  TREE.pads.length = 0;
   _sid = 0;
   const R = makeRand(seed || 20260318);
+  const V3 = (x,y,z) => new THREE.Vector3(x,y,z);
+  const from = (a) => V3(a[0],a[1],a[2]);
 
   /* ---------- 1. TRUNK ---------------------------------------------------- */
-  const NT = 108;
-  const cp = TRUNK_CP.map(p => new THREE.Vector3(p[0],p[1],p[2]));
+  const NT = MOBILE ? 170 : 320;
+  const cp = TRUNK_CP.map(from);
   const tp = [], tr = [];
-  const tmp = new THREE.Vector3();
+  const tmp = V3();
   for (let i=0;i<NT;i++){
     const t = i/(NT-1);
     splineAt(cp, t, tmp);
-    // organic irregularity — small, low frequency, never enough to read as noise
-    const wob = 0.0026;
-    tmp.x += (fbm3(tmp.y*23.0, 4.1, 1.7, 3)-0.5)*wob;
-    tmp.z += (fbm3(tmp.y*21.0, 9.3, 5.2, 3)-0.5)*wob;
+    const wob = 0.0045*(1.0-t*0.6);
+    tmp.x += (fbm3(tmp.y*30.0, 4.1, 1.7, 3)-0.5)*wob;
+    tmp.z += (fbm3(tmp.y*27.0, 9.3, 5.2, 3)-0.5)*wob;
     tp.push(tmp.clone());
-    tr.push(trunkRadius(t));
+    // old wood never tapers evenly: it swells under every branch
+    tr.push(trunkRadius(t) * (1.0 + (fbm3(t*11.0, 2.2, 8.1, 2)-0.5)*0.16));
   }
-  // healed pruning scars: a swelling plus a flat face, three of them
-  const scars = [
-    { t:0.30, az: 2.55, r:0.0092 },
-    { t:0.54, az:-0.85, r:0.0068 },
-    { t:0.71, az: 4.05, r:0.0049 }
-  ];
-  for (let k=0;k<scars.length;k++){
-    const sc = scars[k];
+  function tAtY(y){
+    for (let i=1;i<NT;i++) if (tp[i].y >= y) return (i-1 + (y-tp[i-1].y)/Math.max(1e-6,tp[i].y-tp[i-1].y))/(NT-1);
+    return 1;
+  }
+  for (const b of BRANCHES){
+    const t0 = tAtY(b.y);
     for (let i=0;i<NT;i++){
-      const t=i/(NT-1);
-      const d = Math.abs(t - sc.t);
-      if (d < 0.055) tr[i] *= 1.0 + 0.30*Math.pow(1.0-d/0.055, 2.0);
+      const d = Math.abs(i/(NT-1) - t0)/0.045;
+      if (d < 1) tr[i] *= 1.0 + 0.10*(1-d)*(1-d)*(1+2*d);
     }
   }
-  // nebari lobes: azimuths where roots will emerge, so the flare matches them
-  const NROOT = 9;
-  const rootAz = [];
-  { let a = R.range(0, TAU);
-    for (let i=0;i<NROOT;i++){
-      a += TAU/NROOT * R.range(0.55, 1.48);
-      rootAz.push(a % TAU);
-    } }
+  /* root azimuths. authored spread with a gap nowhere wider than a quarter
+     turn; the flare below lobes out to meet each one. */
+  const ROOTS = [ // azimuth, length, caliper factor
+    [ 0.10, 0.115, 0.36], [ 0.72, 0.090, 0.27], [ 1.24, 0.085, 0.26], [ 1.98, 0.088, 0.29], [ 2.62, 0.110, 0.34],
+    [ 3.22, 0.165, 0.40], [ 3.95, 0.090, 0.30], [ 4.70, 0.080, 0.32], [ 5.55, 0.100, 0.32] ];
   /* The trunk continues underground. Its first ring is an OPEN end — the
-     mesher only caps tips — so leaving it at y = 0 puts a hole at exactly
-     soil level. The dome only covers it by a millimetre or two, and any
-     camera that gets beneath that looks straight into the tube and out the
-     far side. Three buried rings put the opening 30 mm down where the soil,
-     the granules and the roots are all in front of it. */
-  const UNDER = [[-0.030, 0.60], [-0.018, 0.80], [-0.0075, 0.94]];
+     mesher only caps tips — so the opening is buried well below the soil. */
+  const UNDER = [];
+  for (let i=0;i<14;i++) UNDER.push([-0.036 + i*0.0025, lerp(0.74, 0.99, i/13)]);
   const UOFF = UNDER.length;
   const tpF = [], trF = [];
-  {
-    const d0 = new THREE.Vector3().subVectors(tp[1], tp[0]).normalize();
-    for (let i=0;i<UNDER.length;i++){
-      tpF.push(new THREE.Vector3(tp[0].x + d0.x*UNDER[i][0]*0.45,
-                                 UNDER[i][0],
-                                 tp[0].z + d0.z*UNDER[i][0]*0.45));
-      trF.push(tr[0]*UNDER[i][1]);
-    }
-    for (let i=0;i<NT;i++){ tpF.push(tp[i]); trF.push(tr[i]); }
-  }
-  const trunkStrand = pushStrand(tpF, trF, 0, 0, 0, 26, 'trunk', {
-    crotch: 0.0, lobes: rootAz, scar: scars, uOff: UOFF,
-    parentR: TRUNK_R_BASE*2.0
-  });
-
-  /* trunk lookup helpers */
-  function trunkAt(t, out){ return splineAt(tp, t, out); }
-  function trunkTangent(t, out){
-    const a = new THREE.Vector3(), b = new THREE.Vector3();
-    trunkAt(Math.max(0,t-0.01), a); trunkAt(Math.min(1,t+0.01), b);
-    return out.subVectors(b,a).normalize();
-  }
-  // the strand carries UOFF extra rings below ground, so index past them
-  function trunkS(t){ const f = sat(t)*(NT-1); const i=Math.min(NT-2,Math.floor(f));
-    return lerp(trunkStrand.sArc[i+UOFF], trunkStrand.sArc[i+1+UOFF], f-i); }
-  function trunkC(t){ const f = sat(t)*(NT-1); const i=Math.min(NT-2,Math.floor(f));
-    return lerp(trunkStrand.comp[i+UOFF], trunkStrand.comp[i+1+UOFF], f-i); }
-  function trunkRAt(t){ const f = sat(t)*(NT-1); const i=Math.min(NT-2,Math.floor(f));
-    return lerp(tr[i], tr[i+1], f-i); }
-  /* the direction the trunk is bending toward, projected horizontal — real
-     bonsai branches leave from the outside of a bend */
-  function bendAz(t){
-    const a=new THREE.Vector3(), b=new THREE.Vector3(), c=new THREE.Vector3();
-    trunkAt(clamp(t-0.09,0,1),a); trunkAt(t,b); trunkAt(clamp(t+0.09,0,1),c);
-    const d = new THREE.Vector3().addVectors(a,c).multiplyScalar(0.5).sub(b);
-    d.y = 0;
-    if (d.lengthSq() < 1e-10) return R.range(0,TAU);
-    return Math.atan2(d.z, -d.x) + Math.PI;  // outside of the bend
-  }
+  for (let i=0;i<UOFF;i++){ tpF.push(V3(tp[0].x, UNDER[i][0], tp[0].z)); trF.push(tr[0]*UNDER[i][1]); }
+  for (let i=0;i<NT;i++){ tpF.push(tp[i]); trF.push(tr[i]); }
+  const trunk = pushStrand(tpF, trF, 0, 0, 0, MOBILE ? 72 : 168, 'trunk', {
+    crotch: 0.0, lobes: ROOTS.map(r=>r[0]), uOff: UOFF, wrap: 2, parentR: TRUNK_R_BASE*2.0 });
+  const trunkRAt = (t) => { const f=sat(t)*(NT-1), i=Math.min(NT-2,Math.floor(f)); return lerp(tr[i],tr[i+1],f-i); };
+  const trunkIdx = (t) => clamp(Math.round(t*(NT-1)),0,NT-1) + UOFF;
 
   /* ---------- 2. NEBARI ---------------------------------------------------- */
-  /* A surface root that leaves the pot is the one thing here that cannot be
-     hand-waved, so the reach is solved against the pot's own superellipse
-     rather than guessed. The tree sits off-centre and the whole group is
-     rotated, so the envelope has to be evaluated in POT space. */
-  const ROOT_DEEPEST = -0.042;                 // metres below the soil surface
-  function maxRootReach(azLocal){
-    const azPot = azLocal - TREE_ROT_Y;
-    const ca = Math.cos(azPot), sa = Math.sin(azPot);
-    let lo = 0.015, hi = 0.24;
-    for (let it=0; it<20; it++){
-      const m = (lo+hi)*0.5;
-      const px = ca*m + TREE_OFF_X, pz = sa*m + TREE_OFF_Z;
-      const f = Math.pow(Math.abs(px/(POT.A*0.855)), 2.0)
-              + Math.pow(Math.abs(pz/(POT.B*0.855)), 2.0);
-      if (f <= 1.0) lo = m; else hi = m;
+  const g0 = soilHeight(TREE_OFF_X, TREE_OFF_Z);
+  const ground = (x,z) => soilHeight(x+TREE_OFF_X, z+TREE_OFF_Z) - g0;
+  // the reach is solved against the pot's own ellipse, never guessed
+  function maxReach(az){
+    let lo=0.01, hi=0.30;
+    for (let k=0;k<20;k++){
+      const m=(lo+hi)*0.5, x=(Math.cos(az)*m+TREE_OFF_X)/(POT.A*0.84), z=(Math.sin(az)*m+TREE_OFF_Z)/(POT.B*0.84);
+      if (x*x+z*z <= 1) lo=m; else hi=m;
     }
     return lo;
   }
-  const soilY = 0.0;
-  for (let i=0;i<NROOT;i++){
-    const az = rootAz[i];
-    const h = R.range(0.000, 0.011);
-    const t0 = h / TREE_H;
-    const rT = trunkRAt(t0);
-    const cx = Math.cos(az), cz = Math.sin(az);
-    const base = new THREE.Vector3(); trunkAt(t0, base);
-    const rr0 = rT * R.range(0.40, 0.62);
-    const reach = maxRootReach(az);
-    let len = R.range(0.052, 0.115) * (0.72 + 0.5*Math.abs(Math.cos(az-1.1)));
-    len = Math.min(len, Math.max(0.020, reach - rT*0.55));
-    const NP = 9;
-    const pts=[], rad=[];
-    // ring 0 is a near-point buried INSIDE the trunk. never start a tube bare.
-    pts.push(new THREE.Vector3(base.x - cx*rT*0.80, base.y + 0.004, base.z - cz*rT*0.80));
-    rad.push(rr0*0.10);
-    pts.push(new THREE.Vector3(base.x + cx*rT*0.30, base.y + 0.004, base.z + cz*rT*0.30));
-    rad.push(rr0*0.92);
-    for (let k=1;k<NP;k++){
-      const u = (k-1)/(NP-2);
-      // a root that arches above the soil leaves daylight under it. the
-      // centreline sinks so the lower half of every root is buried.
-      // centreline: arch only a hair above the surface, then sink so the
-      // lower half of every root disappears into the soil
-      const rise = Math.sin(u*Math.PI)*R.range(0.0006,0.0018)
-                 - Math.pow(u,0.9)*rr0*0.90
-                 - Math.pow(u,1.4)*R.range(0.010,0.020);
-      const spread = 1.0 + Math.sin(u*2.3)*0.16;
-      const wobble = (fbm3(u*4.0+i*13.0, 3.1, 7.7, 3)-0.5)*0.010;
-      const azk = az + (fbm3(u*3.0+i*7.0, 1.3, 2.9, 2)-0.5)*0.55;
-      const yy = base.y + rise + (u>0.55 ? -(u-0.55)*R.range(0.008,0.016) : 0.0);
-      pts.push(new THREE.Vector3(
-        base.x + Math.cos(azk)*(rT*0.55 + len*u*spread) + wobble,
-        Math.max(yy, ROOT_DEEPEST),
-        base.z + Math.sin(azk)*(rT*0.55 + len*u*spread) + wobble*0.7
-      ));
-      rad.push(rr0 * (1.0 - Math.pow(u,0.85)*0.80) * (1.0 + Math.sin(u*7.0+i)*0.10));
-    }
-    pushStrand(pts, rad, trunkS(t0), trunkC(t0), 1, 13, 'root',
-      { crotch:1.0, parentR:rT });
-    // one or two secondary surface roots
-    const nsub = R.int(1,2);
-    for (let q=0;q<nsub;q++){
-      const at = R.range(0.30,0.66);
-      const bi = Math.max(1, Math.min(NP-2, Math.round(at*(NP-1))));
-      const p0 = pts[bi];
-      const pr = rad[bi];
-      const az2 = az + R.sign()*R.range(0.45, 1.05);
-      const l2 = Math.min(len*R.range(0.35,0.62),
-                          Math.max(0.010, maxRootReach(az2) - p0.length()));
-      const sp=[], sr2=[];
-      const pdir = new THREE.Vector3().subVectors(pts[Math.min(NP-1,bi+1)], pts[bi-1]).normalize();
-      const outw = new THREE.Vector3(Math.cos(az2), -0.25, Math.sin(az2)).normalize();
-      sp.push(new THREE.Vector3().copy(p0)
-        .addScaledVector(pdir, -pr*0.25).addScaledVector(outw, -pr*1.15));
-      sr2.push(pr*0.13);
-      for(let k=0;k<6;k++){
-        const u=k/5;
-        sp.push(new THREE.Vector3(
-          p0.x + Math.cos(az2)*l2*u,
-          Math.max(p0.y - Math.pow(u,1.4)*R.range(0.008,0.018) + Math.sin(u*Math.PI)*0.003, ROOT_DEEPEST),
-          p0.z + Math.sin(az2)*l2*u));
-        sr2.push(pr*0.62*(1.0-Math.pow(u,0.8)*0.85));
+  for (let i=0;i<ROOTS.length;i++){
+    const az=ROOTS[i][0], rT=tr[0], rr0=rT*ROOTS[i][2];
+    const len=Math.min(ROOTS[i][1], maxReach(az)-rT*0.7);
+    const root=(az0, start, L, r0, order, sS, cS, y0, bend, main) => {
+      const pts=[], rad=[], NP=main ? (MOBILE?34:72) : 24;
+      let a=az0; const c=start.clone();
+      const inward = V3(-Math.cos(az0),0,-Math.sin(az0));
+      pts.push(c.clone().addScaledVector(inward, r0*0.9)); rad.push(r0*0.12);
+      for (let k=0;k<NP;k++){
+        const u=k/(NP-1);
+        const r=Math.max(0.0008, r0*Math.pow(1-u,0.92)*(main?lerp(0.30,1.0,smooth(0,0.34,u)):1.0)*(1.0+0.12*Math.sin(u*13+az0*5))+0.0008);
+        // half sunk at the trunk, two thirds sunk further out, gone at the tip
+        const gy=ground(c.x,c.z) + r*lerp(0.30,-0.05,u) - Math.pow(u,3.0)*0.010;
+        pts.push(V3(c.x, lerp(y0, gy, smooth(-0.10,0.46,u)), c.z)); rad.push(r);
+        a = az0 + bend*Math.sin(u*2.6) + (fbm3(u*5.0+az0*9.0, 1.3, 2.9, 2)-0.5)*2.2*smooth(0.1,0.7,u);
+        c.x += Math.cos(a)*L/(NP-1); c.z += Math.sin(a)*L/(NP-1);
       }
-      pushStrand(sp, sr2, trunkS(t0)+0.02, trunkC(t0)+2e4, 2, 8, 'root', {crotch:1.0, parentR:pr});
-    }
-  }
-
-  /* ---------- 3. PRIMARY BRANCHES ----------------------------------------- */
-  /* nine branches, unevenly spaced. eleven evenly spaced ones read as a stack. */
-const BR_T = [0.213, 0.302, 0.378, 0.468, 0.546, 0.638, 0.722, 0.812, 0.900];
-  const FRONT_AZ = Math.PI * 0.5;    // local +Z is the viewing front
-  const usedAz = [];
-  const branches = [];
-  for (let bi=0; bi<BR_T.length; bi++){
-    const t = BR_T[bi] + R.range(-0.020, 0.020);
-    let az = bendAz(t) + R.gauss()*0.30;
-    // rotate away from the front, and away from the last two branches
-    for (let tries=0; tries<28; tries++){
-      let ok = true;
-      let df = Math.abs(((az - FRONT_AZ + Math.PI*3)%TAU) - Math.PI);
-      const frontGuard = bi < 6 ? 0.62 : 0.34;
-      if (df < frontGuard) ok = false;
-      for (let k=Math.max(0,usedAz.length-2); k<usedAz.length; k++){
-        let d = Math.abs(((az - usedAz[k] + Math.PI*3)%TAU) - Math.PI);
-        if (d < 1.62) { ok = false; break; }
-      }
-      if (ok) break;
-      az += 1.05 + R.range(0,0.42);
-    }
-    usedAz.push(az);
-
-    const rT = trunkRAt(t);
-    const base = new THREE.Vector3(); trunkAt(t, base);
-    const len = (0.155*Math.pow(1.0-t, 0.76) + 0.026) * R.range(0.84, 1.14);
-    const r0  = rT * (0.52 - 0.16*t) * R.range(0.90,1.10);
-    // every branch leaves at its own angle. uniform rise and droop is what
-    // makes a tree read as a stack of plates.
-    const droop = lerp(0.34, 0.10, t) * R.range(0.62, 1.42);
-    const rise  = lerp(0.15, 0.38, t) * R.range(0.55, 1.55);
-
-    // branch centreline: three direction changes in plan, flatten then droop
-    const NB = 26;
-    const pts=[], rad=[];
-    const cx=Math.cos(az), cz=Math.sin(az);
-    const perpx=-cz, perpz=cx;
-    const tang = trunkTangent(t, new THREE.Vector3());
-    let shaftD0 = rT*1.35;   // where the emergence hands over to the shaft
-    /* Emergence. Every ring is placed by SOLVING one invariant rather than by
-       guessing fractions of rT:
-
-           d + rho  <=  rT - displacementMargin
-
-       d is distance from the TRUNK AXIS, rho is the ring radius, and the
-       margin is however deep the bark displacement cuts here. Break it and
-       the branch's own surface crosses the trunk's and you get a wedge you
-       can see into. Fixed fractions cannot hold it, because r0/rT and the
-       margin/rT ratio both change as you go up the trunk.
-
-       There is deliberately NO collar swelling. A collar that swells before
-       it clears the wall breaks the invariant by definition — that was the
-       original bug. The tube reaches full caliper while still fully buried,
-       then runs out through the wall almost cylindrically. A near side that
-       advances exactly as fast as the tube is just a cylinder; a near side
-       that advances FASTER is a reversed cone, and that is the cut. */
-    const dispM = Math.min(0.0024, rT*0.115);
-    const rho2 = r0*0.96;
-    // solved with slack, so the lobed flare and float error cannot tip it over
-    const d2 = Math.min(0.30*rT, rT - dispM*1.30 - rho2*1.04);  // last buried ring
-    const rho1 = r0*0.55;
-    const d1 = Math.min(-0.10*rT, d2 - 0.42*rT);
-    const d0 = d1 - 0.62*rT;
-    const rho3 = r0*1.05;
-    const d3 = d2 + 0.52*rT;                            // carries it through
-    shaftD0  = d3 + 0.48*rT;
-    const EM = [ [d0, r0*0.06, -0.05], [d1, rho1, -0.02],
-                 [d2, rho2, 0.01], [d3, rho3, 0.04] ];
-    for (let e=0;e<EM.length;e++){
-      pts.push(new THREE.Vector3(
-        base.x + cx*EM[e][0] - tang.x*rT*0.05,
-        base.y + rT*EM[e][2] - tang.y*rT*0.05,
-        base.z + cz*EM[e][0] - tang.z*rT*0.05));
-      rad.push(Math.max(0.0004, EM[e][1]));
-    }
-    const swing = [0.0, R.range(0.10,0.20), -R.range(0.13,0.24), R.range(0.06,0.15), -R.range(0.03,0.09)];
-    const yph = R.range(0, TAU), yamp = R.range(0.06, 0.15);
-    for (let k=1;k<NB;k++){
-      const u=(k-1)/(NB-2);
-      const lat = (
-        Math.sin(u*3.05)*swing[1] + Math.sin(u*6.1+1.1)*swing[2] +
-        Math.sin(u*9.6+2.3)*swing[3] + Math.sin(u*13.0+0.6)*swing[4]) * len * 0.52;
-      const yy = base.y + Math.sin(Math.min(u*1.55,1.0)*Math.PI*0.5)*len*rise
-                        - Math.pow(u,2.3)*len*droop
-                        + Math.sin(u*5.1 + yph)*len*yamp*u;
-      const rr = shaftD0 + len*u;
-      pts.push(new THREE.Vector3(
-        base.x + cx*rr + perpx*lat,
-        yy,
-        base.z + cz*rr + perpz*lat));
-      rad.push(Math.max(0.0007, r0 * Math.pow(1.0-u, 0.62) * (1.0 - u*0.10) + 0.0006));
-    }
-    const wire = (bi===1 || bi===4) ? 1.0 : 0.0;
-    const st = pushStrand(pts, rad, trunkS(t), trunkC(t), 1, bi<4?13:10, 'branch',
-      { crotch:1.0, parentR:rT, wire,
-        junction: { axis: base.clone(), dir: new THREE.Vector3(cx, 0, cz), rT } });
-    branches.push({ st, pts, rad, az, len, t, r0, bi });
-  }
-
-  /* ---------- 4. PADS ------------------------------------------------------ */
-  for (let bi=0; bi<branches.length; bi++){
-    const b = branches[bi];
-    const n = b.pts.length;
-    const cIdx = Math.round(n*0.80);
-    const c = b.pts[cIdx].clone();
-    const tip = b.pts[n-1];
-    const dir = new THREE.Vector3().subVectors(tip, b.pts[Math.round(n*0.45)]);
-    dir.y *= 0.25; dir.normalize();
-    c.addScaledVector(dir, b.len*0.11);
-    const scale = lerp(1.0, 0.46, b.t);
-    // 大中小: every pad gets its own size class, so the canopy reads as
-    // clusters of different ages instead of eleven identical clouds
-    const sizeVar = R.range(0.60, 1.42);
-    // a pad is a flattened slab wrapped around the OUTER HALF of the branch,
-    // not a ball centred on its tip. built any other way it rejects the very
-    // sub-branches that are supposed to fill it.
-    const i0 = Math.round(n*0.40);
-    const spine = [];
-    for (let i=i0;i<n;i++) spine.push(b.pts[i].clone());
-    spine.push(tip.clone().addScaledVector(dir, b.len*0.13));
-    let spineLen = 0;
-    for (let i=1;i<spine.length;i++) spineLen += spine[i].distanceTo(spine[i-1]);
-    const pad = {
-      c, dir, spine, spineLen, branch: bi,
-      // rad:ey near 2:1. push it past 3:1 and every pad reads as a pancake.
-      rad: (b.len*0.360*scale + 0.013) * sizeVar,
-      ey:  (0.0210 + 0.0160*(1.0-b.t)) * lerp(0.82, 1.28, R()),   // foliage reads as round clumps, as in the reference
-      ex:  (b.len*0.360*scale + 0.013) * sizeVar,
-      ez:  (b.len*0.360*scale + 0.013) * sizeVar,
-      phase: R.range(0, TAU),
-      lobeA: R.range(0.20, 0.34),
-      tips: [], budget: 0
+      return pushStrand(pts, rad, sS, cS, order, main?(MOBILE?28:60):16, 'root', { crotch:1.0, parentR:rT, wrap:main?2:1 });
     };
-    TREE.pads.push(pad);
-  }
-  // apex crown pad
-  {
-    const apex = tp[NT-1].clone();
-    const c = apex.clone().add(new THREE.Vector3(0.004,0.010,0.004));
-    const pad = { c, dir:new THREE.Vector3(0,1,0),
-      spine:[c.clone().add(new THREE.Vector3(0,-0.012,0)), c.clone(), c.clone().add(new THREE.Vector3(0,0.012,0))],
-      spineLen:0.024, rad:0.050*R.range(0.88,1.22), ey:0.024*lerp(0.85,1.20,R()), ex:0.050*R.range(0.88,1.22), ez:0.050*R.range(0.88,1.22),
-      phase:R.range(0,TAU), lobeA:0.26,
-      branch:-1, tips:[], budget:0 };
-    TREE.pads.push(pad);
-  }
-  // push overlapping pads apart so there is real air between them
-  for (let iter=0; iter<24; iter++){
-    for (let i=0;i<TREE.pads.length;i++) for (let j=i+1;j<TREE.pads.length;j++){
-      const A=TREE.pads[i], B=TREE.pads[j];
-      const dy = Math.abs(A.c.y-B.c.y);
-      const need = (A.ey+B.ey)*1.30 + 0.016;
-      const dxz = Math.hypot(A.c.x-B.c.x, A.c.z-B.c.z);
-      const needXZ = (Math.max(A.ex,A.ez)+Math.max(B.ex,B.ez))*0.62;
-      if (dy < need && dxz < needXZ){
-        const push = (need - dy)*0.5 + 0.0008;
-        const s = A.c.y < B.c.y ? -1 : 1;
-        A.c.y += s*push*0.5; B.c.y -= s*push*0.5;
-      }
+    const st=root(az, V3(tp[0].x+Math.cos(az)*rT*0.22,0,Math.sin(az)*rT*0.22), len+rT*0.75, rr0, 1, 0, 0, 0.036, R.range(-0.35,0.35), true);
+    const forks = i%3===1 ? 1 : 2;
+    for (let q=0;q<forks;q++){
+      const k=Math.round((0.50+q*0.17)*(st.pts.length-1)), p=st.pts[k];
+      const a2=az+(q%2?1:-1)*R.range(0.55,0.95);
+      const L2=Math.min(len*R.range(0.36,0.55), Math.max(0.012, maxReach(a2)-Math.hypot(p.x,p.z)));
+      root(a2, p.clone(), L2, st.radii[k]*0.66, 1, st.sArc[k], 0, p.y-st.radii[k]*0.2, R.range(-0.3,0.3));
     }
-  }
-  for (let i=0;i<TREE.pads.length;i++){
-    const p = TREE.pads[i];
-    // tips per pad scale with the pad's actual volume, so the low branches
-    // carry the mass and the apex stays fine
-    const vol = p.rad * p.ey * (p.spineLen + p.rad) * 2.6;
-    p.budget = Math.round(clamp(vol*4.8e5, 70, 430));
   }
 
-  /* ---------- 5. SUB-BRANCHES + RAMIFICATION ------------------------------ */
-  const MINSEP = 0.0060;
-  /* A pad is measured in plan against the branch spine, and in section against
-     a lens profile: deepest over the branch, feathering to nothing at the
-     margin. Tapered along the spine and lobed in plan, because a pad seen from
-     above has bays and promontories, not a smooth ellipse. Built as a plain
-     ellipsoid it reads as a pancake, and a stack of pancakes is the failure
-     state this whole section exists to avoid. */
-  const _pm2 = { dxz:0, y:0, t:0 };
-  function padMetric(pad, p, out){
-    let best = 1e18, by = pad.c.y, bt = 0;
-    for (let i=0;i<pad.spine.length-1;i++){
-      const A = pad.spine[i], B = pad.spine[i+1];
-      const ax = B.x-A.x, az = B.z-A.z;
-      const ll = ax*ax + az*az;
-      const t = ll < 1e-12 ? 0 : clamp(((p.x-A.x)*ax + (p.z-A.z)*az)/ll, 0, 1);
-      const cx = A.x + ax*t, cz = A.z + az*t;
-      const d2 = (p.x-cx)*(p.x-cx) + (p.z-cz)*(p.z-cz);
-      if (d2 < best){ best = d2; by = A.y + (B.y-A.y)*t; bt = (i+t)/(pad.spine.length-1); }
+  /* ---------- 3. BRANCHES --------------------------------------------------- */
+  function leaveTrunk(spec, order, radial, kind, tipR, opts){
+    const t=tAtY(spec.y), rT=trunkRAt(t), base=V3(); splineAt(tp,t,base);
+    const ctl=[base.clone()].concat(spec.line.map(from));
+    const d0=V3().subVectors(ctl[1],ctl[0]).normalize();
+    const len=ctl.reduce((s,p,i)=>i?s+p.distanceTo(ctl[i-1]):0,0);
+    const pts=[], rad=[], NB=Math.max(26, Math.round(len/0.0042));
+    // first ring is a near-point on the trunk's own axis, so no open tube shows
+    pts.push(base.clone().addScaledVector(d0,-rT*0.25)); rad.push(spec.r*0.10);
+    const uWall = rT/len;
+    for (let k=1;k<NB;k++){
+      const u=k/(NB-1); const p=V3(); splineAt(ctl,u,p);
+      const w=smooth(0.05,0.3,u);
+      p.x+=(fbm3(u*9+spec.y*90,1.1,2.2,3)-0.5)*0.010*w;
+      p.y+=(fbm3(u*9+spec.y*90,7.1,4.2,3)-0.5)*0.012*w;
+      p.z+=(fbm3(u*9+spec.y*90,3.7,9.2,3)-0.5)*0.012*w;
+      const collar = 1.0 + 0.42*Math.exp(-Math.pow(Math.max(0,u-uWall)/0.075,1.0)*1.4);
+      let r=(tipR+(spec.r-tipR)*Math.pow(1-u,0.80))*collar;
+      if (u < uWall*0.8) r=Math.min(r, rT*0.62);
+      pts.push(p); rad.push(r);
     }
-    out.dxz = Math.sqrt(best); out.y = by; out.t = bt;
-    return out;
-  }
-  function padRadAt(pad, p, t){
-    const az = Math.atan2(p.z - pad.c.z, p.x - pad.c.x);
-    const lobe = 1.0 + pad.lobeA*Math.sin(az*3.0 + pad.phase)
-                     + pad.lobeA*0.46*Math.sin(az*5.0 - pad.phase*1.7);
-    return pad.rad * (1.0 - 0.40*t*t) * lobe;
-  }
-  function padDist(pad, p){
-    padMetric(pad, p, _pm2);
-    return _pm2.dxz;
-  }
-  function padContains(pad, p, slack){
-    padMetric(pad, p, _pm2);
-    const rad = padRadAt(pad, p, _pm2.t);
-    if (_pm2.dxz > rad + slack) return false;
-    const k = sat(_pm2.dxz/(rad + 1e-6));
-    let eyHere = pad.ey * (0.25 + 0.75*Math.sqrt(Math.max(0.0, 1.0 - k*k)));
-    // ragged top and bottom. a perfectly smooth section reads as sheet metal.
-    eyHere *= 1.0 + 0.34*Math.sin(p.x*46.0 + pad.phase)*Math.cos(p.z*39.0 - pad.phase*1.6)
-                  + 0.16*Math.sin(p.z*71.0 + pad.phase*2.3);
-    return Math.abs(p.y - _pm2.y) <= eyHere + slack*0.55;
-  }
-  /* Every shoot is given its own level inside the pad. Steer them all at one
-     surface and the pad collapses to a single sheet of flowers no matter how
-     thick you make the containment volume — which is exactly how a pad turns
-     into a pancake. */
-  function padTargetY(pad, p, yb){
-    padMetric(pad, p, _pm2);
-    const k = sat(_pm2.dxz/(padRadAt(pad, p, _pm2.t) + 1e-6));
-    const crown = pad.ey*0.24*(1.0 - k*k);
-    const level = yb * pad.ey * 0.72 * (0.35 + 0.65*Math.sqrt(Math.max(0.0,1.0-k*k)));
-    return _pm2.y + crown + level;
-  }
-  function tipOK(pad, p){
-    if (!padContains(pad, p, 0.006)) return false;
-    for (let i=0;i<pad.tips.length;i++){
-      const q = pad.tips[i];
-      const dx=q.x-p.x, dy=(q.y-p.y)*1.9, dz=q.z-p.z;
-      if (dx*dx+dy*dy+dz*dz < MINSEP*MINSEP) return false;
-    }
-    return true;
+    const ti=trunkIdx(t);
+    return pushStrand(pts, rad, trunk.sArc[ti], trunk.comp[ti], order, radial, kind, Object.assign({crotch:1.0, parentR:rT}, opts||{}));
   }
 
-  /* one zigzag twig strand: 3-5 internodes, direction kinks at every node,
-     alternating. this is the cultivar's signature and it costs nothing. */
-  function twigStrand(p0, dir0, r0, order, pad, sStart, cStart, zig0, parentR, parentDir, yb){
-    const nInt = order <= 3 ? R.int(3,4) : R.int(2,3);
-    const kink = lerp(0.74, 0.32, sat((order-2)/4));
-    // kojo-no-mai internodes are 5 to 15 mm. anything longer and a single
-    // strand walks straight out of the pad it is supposed to fill.
-    const iLen = lerp(0.0132, 0.0046, sat((order-2)/4)) * R.range(0.80, 1.22);
-    const up = new THREE.Vector3(0,1,0);
+  /* a twig: leaves its parent along the parent's direction, then turns up to
+     where it is needed, with one or two honest kinks on the way */
+  function twig(P, k, to, r0, r1, order, radial, lift){
+    const p0=P.pts[k];
+    const n=order<=2?9:(order===3?6:4);
+    const d=V3().subVectors(P.pts[Math.min(P.pts.length-1,k+1)], P.pts[Math.max(0,k-1)]).normalize();
+    const L=p0.distanceTo(to);
+    const mid=p0.clone().lerp(to,0.42).addScaledVector(d,L*0.20); mid.y-=L*lift;
     const pts=[], rad=[];
-    // buried starting ring
-    // p0 already sits on the parent's surface, so backing up along the PARENT
-    // axis leaves the start ring on that surface. It has to go inward, along
-    // the twig's own direction reversed, or the tube opens into daylight.
-    const pd = parentDir ? parentDir : dir0;
-    pts.push(new THREE.Vector3().copy(p0)
-      .addScaledVector(pd, -parentR*0.30).addScaledVector(dir0, -parentR*1.20));
-    rad.push(r0*0.12);
-    pts.push(new THREE.Vector3().copy(p0).addScaledVector(dir0, -parentR*0.40));
-    rad.push(r0*0.70);
-    pts.push(p0.clone()); rad.push(r0*1.16);   // collar
-    let d = dir0.clone().normalize();
-    let zig = zig0;
-    let cur = p0.clone();
-    let rr = r0;
-    for (let k=0;k<nInt;k++){
-      const side = new THREE.Vector3().crossVectors(d, up);
-      if (side.lengthSq() < 1e-8) side.set(1,0,0);
-      side.normalize();
-      const a = kink * R.range(0.72, 1.28) * zig;
-      const nd = d.clone().addScaledVector(side, Math.tan(a*0.5)*1.30);
-      // flatten toward the pad plane, and pull gently toward the pad centre
-      nd.y = nd.y*0.34 + (pad ? (padTargetY(pad, cur, yb||0) - cur.y)*1.15 : 0) + R.gauss()*0.075;
-      if (pad && padDist(pad, cur) > pad.rad*0.55){
-        const toC = new THREE.Vector3().subVectors(pad.c, cur);
-        if (toC.lengthSq() > 1e-10) nd.addScaledVector(toC.normalize(), 0.22);
+    const out=V3().subVectors(mid,p0).normalize();
+    pts.push(p0.clone().addScaledVector(out,-Math.min(P.radii[k]*0.6, L*0.4))); rad.push(r0*0.12);
+    for (let i=0;i<n;i++){
+      const u=i/(n-1), a=(1-u)*(1-u), b=2*u*(1-u), c=u*u;
+      const p=V3(a*p0.x+b*mid.x+c*to.x, a*p0.y+b*mid.y+c*to.y, a*p0.z+b*mid.z+c*to.z);
+      if (i>0 && i<n-1){ const j=L*0.055; p.x+=R.gauss()*j; p.y+=R.gauss()*j*0.6; p.z+=R.gauss()*j; }
+      pts.push(p); rad.push(lerp(r0,r1,Math.pow(u,0.8)));
+    }
+    return pushStrand(pts, rad, P.sArc[k], P.comp[k], order, radial, 'twig', { crotch:1.0, parentR:P.radii[k] });
+  }
+  const nearest = (st, p, k0) => { let b=k0, d=1e9;
+    for (let k=k0;k<st.pts.length;k++){ const e=st.pts[k].distanceToSquared(p); if (e<d){ d=e; b=k; } } return b; };
+
+  /* ---------- 4. CLOUDS ------------------------------------------------------ */
+  /* A pad is a family of overlapping domes, not one ellipsoid. The upper
+     surface is the maximum of all of them, so it billows; the underside is
+     left flat and open, and that is where the branch work shows. */
+  const SPACING = MOBILE ? 0.0100 : 0.0083;
+  let tips = 0;
+  function cloud(spec, parent, k0){
+    const [cx,cy,cz,rx,rz,ry]=spec;
+    const lobes=[{x:cx,y:cy,z:cz,rx:rx*0.70,rz:rz*0.72,ry}];
+    const nl=rx>0.05?7:(rx>0.04?6:5), ph=R.range(0,TAU);
+    for (let i=0;i<nl;i++){
+      const a=ph+i/nl*TAU+R.range(-0.2,0.2), k=R.range(0.50,0.66), s=R.range(0.36,0.50);
+      lobes.push({ x:cx+Math.cos(a)*rx*k, z:cz+Math.sin(a)*rz*k, y:cy-ry*R.range(0.06,0.26),
+                   rx:rx*s, rz:rz*s*1.08, ry:ry*R.range(0.62,0.86) });
+    }
+    const field=(x,z,out)=>{
+      let best=-1e9; out.l=null;
+      for (const L of lobes){
+        const ax=(x-L.x)/L.rx, az=(z-L.z)/L.rz, d2=ax*ax+az*az;
+        if (d2>=1) continue;
+        const h=Math.sqrt(1-d2), y=L.y+L.ry*h;
+        if (y>best){ best=y; out.y=y; out.h=h; out.l=L; out.nx=ax/L.rx; out.nz=az/L.rz; out.ny=h/L.ry; }
       }
-      nd.normalize();
-      const L = iLen * (1.0 - k*0.10);
-      cur = cur.clone().addScaledVector(nd, L);
-      rr *= R.range(0.86, 0.93);
-      pts.push(cur.clone()); rad.push(Math.max(0.00034, rr));
-      d = nd; zig = -zig;
-    }
-    const radial = order <= 2 ? 8 : (order === 3 ? 6 : (order === 4 ? 5 : 4));
-    const st = pushStrand(pts, rad, sStart, cStart, order, radial, 'twig',
-      { crotch:1.0, parentR });
-    return { st, endPos: cur, endDir: d, endR: rad[rad.length-1], zig };
-  }
-
-  let totalTips = 0;
-  function terminate(pad, seg, st, order){
-    pad.tips.push(seg.endPos.clone());
-    totalTips++;
-    // terminal umbel — prunus incisa carries one to three flowers per spur
-    /* An umbel sits ON the shoot apex. Scattering the pedicel bases up to
-       8 mm off a 0.5 mm twig left flowers hanging in mid-air with a visible
-       stalk going nowhere — the jitter has to be bounded by the twig itself,
-       and the base seated slightly INSIDE it. */
-    const rTip = Math.max(0.0004, st.radii[st.radii.length-1]);
-    const nf = R.int(2,3);
-    for (let q=0;q<nf;q++){
-      const az=R.range(0,TAU);
-      const off=new THREE.Vector3(Math.cos(az)*rTip*R.range(0.0,0.55),
-                                  -rTip*R.range(0.0,0.40),
-                                  Math.sin(az)*rTip*R.range(0.0,0.55));
-      const fd = new THREE.Vector3(Math.cos(az)*0.75, R.range(-0.08, 0.72), Math.sin(az)*0.75).normalize();
-      const base = seg.endPos.clone().addScaledVector(seg.endDir, -rTip*1.7).add(off);
-      TREE.flowers.push({ pos: base, dir: fd,
-        c: st.cEnd, w: 0, seed:R(), order: order+1 });
-    }
-    if (R.chance(0.055)){
-      TREE.leaves.push({ pos: seg.endPos.clone(), dir: seg.endDir.clone(),
-        c: st.cEnd, w: 0, seed:R() });
-    }
-  }
-
-  /* every shoot tip carries at least one flower. intermediate twigs whose
-     children were queued used to bloom only by chance, and their bare tips
-     poked out of the pads as whiskers. one seated bloom per tip buries them. */
-  function tipFlower(seg, st, order){
-    const rTip = Math.max(0.0004, st.radii[st.radii.length-1]);
-    const az = R.range(0,TAU);
-    const off = new THREE.Vector3(Math.cos(az)*rTip*0.45, -rTip*0.30, Math.sin(az)*rTip*0.45);
-    const fd = new THREE.Vector3(Math.cos(az)*0.75, -R.range(0.35,0.95), Math.sin(az)*0.75).normalize();
-    const base = seg.endPos.clone().addScaledVector(seg.endDir, -rTip*1.7).add(off);
-    TREE.flowers.push({ pos: base, dir: fd, c: st.cEnd, w: 0, seed: R(), order: order+1 });
-  }
-
-  /* flower spurs on the previous year's wood: kojo-no-mai blooms along the
-     shoot, not only at its tip */
-  function spurFlowers(st, order){
-    if (order < 3) return;
-    for (let k=1;k<st.pts.length-1;k++){
-      if (!R.chance(order>=4 ? 0.75 : 0.45)) continue;
-      const az = R.range(0,TAU);
-      const nrm = new THREE.Vector3(Math.cos(az),0,Math.sin(az));
-      const dseg = new THREE.Vector3().subVectors(st.pts[k+1], st.pts[k]).normalize();
-      nrm.addScaledVector(dseg, -nrm.dot(dseg));
-      if (nrm.lengthSq() < 1e-10) continue;
-      nrm.normalize();
-      // seated inside the twig surface, never floating off it
-      const pos = st.pts[k].clone().addScaledVector(nrm, st.radii[k]*0.72);
-      // blooms face outward off the shoot, tipping skyward — a cherry never
-      // hangs its face at the soil
-      const fd = nrm.clone().multiplyScalar(0.85);
-      fd.y += R.range(-0.12, 0.60);
-      fd.normalize();
-      TREE.flowers.push({ pos, dir: fd, c: st.comp[k], w: 0, seed: R(), order });
-    }
-  }
-
-  /* Breadth-first growth. Depth-first recursion prunes unevenly — one lucky
-     branch races to the pad margin and starves the rest — so the canopy comes
-     out sparse and lopsided no matter how the budget is tuned. A queue fills
-     the pad evenly and stops at exactly the density asked for. */
-  function growPad(pad, seeds, depthMax){
-    const q = seeds.slice();
-    const up = new THREE.Vector3(0,1,0);
-    let guard = 0;
-    while (q.length && pad.tips.length < pad.budget && guard++ < 30000){
-      const n = q.shift();
-      const seg = twigStrand(n.pos, n.dir, n.r, n.order, pad, n.s, n.c, n.zig, n.parentR, n.parentDir, n.yb);
-      spurFlowers(seg.st, n.order);
-      if (R.chance(0.80)) tipFlower(seg, seg.st, n.order);
-      if (n.order >= depthMax){ terminate(pad, seg, seg.st, n.order); continue; }
-      // fewer forks: one clean continuation plus at most one side shoot.
-      // a fork at every node is what turns a pad into a ball of chicken wire.
-      const nk = n.order <= 3 ? (R.chance(0.30) ? 3 : 2) : 2;
-      const side = new THREE.Vector3().crossVectors(seg.endDir, up);
-      if (side.lengthSq() < 1e-8) side.set(1,0,0);
-      side.normalize();
-      let z = seg.zig, grew = 0;
-      const spread = lerp(0.92, 0.54, sat((n.order-2)/4));
-      for (let k=0;k<nk;k++){
-        let placed = false;
-        for (let attempt=0; attempt<3 && !placed; attempt++){
-          const a = (k-(nk-1)*0.5)*spread*R.range(0.74,1.28) + (attempt ? R.gauss()*0.52 : 0.0);
-          const yb = clamp((n.yb||0) + R.gauss()*0.52, -1.0, 1.0);
-          const nd = seg.endDir.clone().addScaledVector(side, Math.tan(a*0.5)*1.4);
-          nd.y = nd.y*0.42 + R.gauss()*0.13
-               + (padTargetY(pad, seg.endPos, yb) - seg.endPos.y)*1.25;
-          if (nd.lengthSq() < 1e-10) continue;
-          nd.normalize();
-          const probe = seg.endPos.clone().addScaledVector(nd, 0.012);
-          if (!padContains(pad, probe, 0.012)) continue;
-          if (n.order+1 >= depthMax && !tipOK(pad, probe)) continue;
-          q.push({ pos: seg.endPos.clone(), dir: nd, r: seg.endR*R.range(0.74,0.88),
-                   order: n.order+1, s: seg.st.sEnd, c: seg.st.cEnd, zig: z, yb: yb,
-                   parentR: seg.endR, parentDir: seg.endDir.clone() });
-          placed = true; grew++;
-        }
-        z = -z;
+      return out.l!==null;
+    };
+    // structure: one limb per lobe, a hand of twigs per limb
+    const hubs=[];
+    for (const L of lobes){
+      const to=V3(L.x, L.y+L.ry*0.05, L.z);
+      const k=Math.min(parent.pts.length-2, Math.max(k0, nearest(parent,to,k0)-2));
+      const rP=parent.radii[k];
+      const limb=twig(parent,k,to,Math.min(rP*0.74,0.0030),0.0013,2,9,0.10);
+      const m=5;
+      for (let q=0;q<m;q++){
+        const a=q/m*TAU+R.range(-0.4,0.4);
+        const h=V3(L.x+Math.cos(a)*L.rx*0.58, L.y+L.ry*R.range(0.22,0.42), L.z+Math.sin(a)*L.rz*0.58);
+        const st=twig(limb, Math.min(limb.pts.length-2,4+(q%4)), h, 0.00125,0.0008,3,6,0.06);
+        hubs.push(st);
       }
-      if (!grew) terminate(pad, seg, seg.st, n.order);
+      hubs.push(limb);
     }
-    // everything still queued becomes the outer edge of the pad, so the
-    // silhouette is finished rather than cut off mid-shoot
-    for (let i=0;i<q.length;i++){
-      const n = q[i];
-      // respect the separation rule on the way out too, or the leftovers all
-      // land on the margin at once and the pad grows a dense white rim
-      if (!tipOK(pad, n.pos)) continue;
-      const seg = twigStrand(n.pos, n.dir, n.r, n.order, pad, n.s, n.c, n.zig, n.parentR, n.parentDir, n.yb);
-      spurFlowers(seg.st, n.order);
-      terminate(pad, seg, seg.st, n.order);
+    // foliage: dart-thrown over the surface, so tufts never line up
+    const f={}, placed=[];
+    const put=(p,dir,dome,ao,scale)=>{
+      let b=null,d=1e9;
+      for (const h of hubs){ const e=h.pts[h.pts.length-1].distanceToSquared(p); if (e<d){d=e;b=h;} }
+      const foot=p.clone().addScaledVector(dir,-0.0015);
+      const st=twig(b,b.pts.length-2,foot,0.00078,0.00060,4,4,0.10);
+      TREE.flowers.push({ pos:p, dir, dome, ao, scale, c:st.cEnd, w:0, seed:R() });
+      placed.push(p); tips++;
+    };
+    const tries=Math.round(rx*rz*1.3e6);
+    for (let i=0;i<tries;i++){
+      const x=cx+R.range(-1.2,1.2)*rx, z=cz+R.range(-1.2,1.2)*rz;
+      if (!field(x,z,f)) continue;
+      const p=V3(x, f.y-0.007, z);
+      let ok=true;
+      for (const q of placed) if (q.distanceToSquared(p)<SPACING*SPACING){ ok=false; break; }
+      if (!ok) continue;
+      const dome=V3(f.nx,f.ny,f.nz).normalize();
+      // shoots on a pine stand up. at the rim they lean out, then lift again
+      const dir=V3(dome.x*0.85+R.gauss()*0.11, dome.y*0.55+0.62, dome.z*0.85+R.gauss()*0.11).normalize();
+      const rel=sat((p.y+0.007-(cy-ry*0.35))/(ry*1.35));
+      put(p,dir,dome,0.26+0.74*Math.pow(rel,1.1)*(0.5+0.5*f.h),lerp(0.82,1.06,f.h)*R.range(0.92,1.08));
     }
+    TREE.pads.push({ c:V3(cx,cy+ry*0.4,cz), ex:rx, ez:rz, ey:ry });
   }
 
-  // sub-branches along the outer half of each primary, then grow the pad
-  for (let bi=0; bi<branches.length; bi++){
-    const b = branches[bi];
-    const pad = TREE.pads[bi];
-    const n = b.pts.length;
-    const depthMax = bi < 7 ? 5 : 4;
-    const nsub = bi < 4 ? 7 : (bi < 7 ? 5 : 4);
-    const seeds = [];
-    for (let q=0; q<nsub; q++){
-      // never in the inner 42%: the branch must stay readable as a line
-      const u = 0.42 + (q/(nsub))*0.54 + R.range(-0.020,0.020);
-      const idx = clamp(Math.round(u*(n-1)), 2, n-2);
-      const p0 = b.pts[idx].clone();
-      const pr = b.rad[idx];
-      const bdir = new THREE.Vector3().subVectors(b.pts[idx+1], b.pts[idx-1]).normalize();
-      const up = new THREE.Vector3(0,1,0);
-      const sideV = new THREE.Vector3().crossVectors(bdir, up).normalize();
-      const sgn = (q%2===0)? 1 : -1;
-      const nd = bdir.clone().addScaledVector(sideV, sgn*R.range(0.52,0.95));
-      nd.y = nd.y*0.5 + R.range(0.04,0.26);
-      nd.normalize();
-      seeds.push({ pos: p0.addScaledVector(nd, pr*0.30), dir: nd,
-                   r: pr*R.range(0.52,0.70), order: 2,
-                   s: b.st.sArc[idx], c: b.st.comp[idx], zig: sgn,
-                   yb: R.range(-0.72, 0.72),
-                   parentR: pr, parentDir: bdir });
-    }
-    // the branch's own extension carries the outer edge of the pad
-    const tipDir = new THREE.Vector3().subVectors(b.pts[n-1], b.pts[n-3]).normalize();
-    seeds.push({ pos: b.pts[n-1].clone(), dir: tipDir, r: b.rad[n-1]*0.85, order: 2,
-                 s: b.st.sEnd, c: b.st.cEnd, zig: 1, yb: R.range(-0.4, 0.4),
-                 parentR: b.rad[n-1], parentDir: tipDir });
-    growPad(pad, seeds, depthMax);
+  for (const spec of BRANCHES){
+    const st=leaveTrunk(spec,1,22,'branch',Math.max(0.0021,spec.r*0.24));
+    for (const pad of spec.pads) cloud(pad, st, Math.round(st.pts.length*0.42));
   }
-  // apex crown
   {
-    const pad = TREE.pads[TREE.pads.length-1];
-    const apexDir = new THREE.Vector3().subVectors(tp[NT-1], tp[NT-6]).normalize();
-    const seeds = [];
-    for (let q=0;q<7;q++){
-      const az = R.range(0,TAU);
-      const nd = apexDir.clone();
-      nd.x += Math.cos(az)*R.range(0.35,0.85);
-      nd.z += Math.sin(az)*R.range(0.35,0.85);
-      nd.y = Math.abs(nd.y)*0.7 + 0.22;
-      nd.normalize();
-      seeds.push({ pos: tp[NT-1].clone().addScaledVector(nd, TRUNK_R_APEX*0.4), dir: nd,
-                   r: TRUNK_R_APEX*R.range(0.62,0.80), order: 2,
-                   s: trunkStrand.sEnd, c: trunkStrand.cEnd, zig: q%2?1:-1,
-                   yb: R.range(-0.7, 0.7),
-                   parentR: TRUNK_R_APEX, parentDir: apexDir });
+    // the crown grows straight off the trunk's last few centimetres
+    for (const c of CROWN) cloud(c, trunk, trunk.pts.length-Math.round(NT*0.10));
+  }
+  for (const spec of JIN){
+    const st=leaveTrunk(spec,1,20,'jin',0.0009,{dead:1});
+    for (const F of JIN_FORKS){
+      const k=Math.round(F[0]*(st.pts.length-1)), p=st.pts[k];
+      const to=p.clone().add(from(F[1]));
+      const pts=[p.clone()], rad=[F[2]*0.3];
+      for (let i=1;i<12;i++){ const u=i/11; const q=p.clone().lerp(to,u);
+        q.x+=Math.sin(u*3.1)*0.003; q.y+=(fbm3(u*5,F[0]*9,1,2)-0.5)*0.006*u; pts.push(q);
+        rad.push(Math.max(0.00035, F[2]*Math.pow(1-u,0.7))); }
+      pushStrand(pts, rad, st.sArc[k], st.comp[k], 1, 10, 'jin', {crotch:1.0, parentR:st.radii[k], dead:1});
     }
-    growPad(pad, seeds, 4);
   }
 
-  /* ---------- 6. NORMALISE THE COMPLIANCE WEIGHT --------------------------- */
+  /* ---------- 5. NORMALISE THE COMPLIANCE WEIGHT --------------------------- */
   let cMax = 1e-6;
-  for (let i=0;i<TREE.strands.length;i++) cMax = Math.max(cMax, TREE.strands[i].cEnd);
-  TREE.cMax = cMax;
-  _cRef = cMax;
-  for (let i=0;i<TREE.flowers.length;i++) TREE.flowers[i].w = compToWeight(TREE.flowers[i].c);
-  for (let i=0;i<TREE.leaves.length;i++)  TREE.leaves[i].w  = compToWeight(TREE.leaves[i].c);
-  TREE.stats = {
-    strands: TREE.strands.length,
-    tips: totalTips,
-    pads: TREE.pads.length,
-    flowerSites: TREE.flowers.length,
-    leafSites: TREE.leaves.length,
-    cMax
-  };
+  for (const st of TREE.strands) cMax = Math.max(cMax, st.cEnd);
+  TREE.cMax = cMax; _cRef = cMax;
+  for (const f of TREE.flowers) f.w = compToWeight(f.c);
+  TREE.stats = { strands: TREE.strands.length, tips, pads: TREE.pads.length,
+    flowerSites: TREE.flowers.length, leafSites: 0, cMax };
   return TREE;
 }
 
@@ -2824,19 +2457,6 @@ function compToWeight(c){
    Bark is authored in tube UV: u wraps, v runs along, which is the only way
    "horizontal" lenticels stay horizontal when a branch points sideways.
    ========================================================================= */
-
-const BARK_PU = 8, BARK_PV = 16;
-
-/* the exact expression the bark texture's height channel was baked from, so
-   CPU displacement and GPU shading agree on where a furrow is */
-function barkFissure(u, v){
-  const fx = u*BARK_PU, fy = v*BARK_PV;
-  const warp  = (pfbm2(fx*0.9, fy*0.9, BARK_PU, BARK_PV, 3)-0.5)*0.65;
-  const cell  = pworley(fx*3.0 + warp*3.0, fy*3.0 + warp*3.0, BARK_PU*3, BARK_PV*3);
-  let f = Math.pow(sat(1.0 - cell.edge/0.19), 1.55);
-  const crack = Math.pow(sat(pridge2(fx*6.5+warp*2.0, fy*2.6, BARK_PU*6, BARK_PV*3, 3)-0.55)*2.4, 1.7);
-  return sat(f*0.90 + crack*0.22);
-}
 
 /* ---- spatial grid over strand starts, for crotch occlusion --------------- */
 function buildCrotchGrid(){
@@ -2906,8 +2526,8 @@ function buildWoodGeometry(){
     const M = meta[m], st = M.st;
     const n0 = st.pts.length;
     const rings = M.rings, radial = M.radial;
-    const F = frames(st.pts);
     const isTrunk = st.kind === 'trunk';
+    const F = frames(st.pts, isTrunk);
     const isRoot  = st.kind === 'root';
     const orderN  = Math.min(st.order, 6)/6;
 
@@ -2921,8 +2541,13 @@ function buildWoodGeometry(){
       vArr[i] = vArr[i-1] + ds/(4.0*Math.PI*rEff);
     }
     vArr[n0] = vArr[n0-1] + 0.01;
+    // thick wood wears the bark sheet twice round, or its plates would be the
+    // size of the pot's rim. aRadius shrinks to match so parallax stays metric.
+    const wrap = st.wrap;
+    for (let i=0;i<rings;i++) vArr[i] *= wrap;
 
-    const dispScale = isTrunk ? 0.115 : (st.order <= 1 ? 0.085 : 0.0);
+    // twigs carry no relief of their own; anything thicker is really displaced
+    const dispScale = isTrunk ? 0.150 : (st.order <= 1 ? 0.130 : 0.0);
 
     for (let i=0;i<rings;i++){
       const last = (i === n0);
@@ -2944,7 +2569,7 @@ function buildWoodGeometry(){
       if (isTrunk && st.lobes){
         // measured from the SOIL line, not from the buried start ring
         const tt = Math.max(0, (src - (st.uOff||0))/(n0-1-(st.uOff||0)));
-        lobeAmp = 0.30 * Math.exp(-tt*15.0);
+        lobeAmp = 0.34 * Math.exp(-tt*11.0);
       }
       const crotchAO = 1.0 - grid.query(cx,cy,cz)*0.62;
 
@@ -2960,55 +2585,45 @@ function buildWoodGeometry(){
           let lobe = 0;
           for (let k=0;k<st.lobes.length;k++){
             let d = Math.abs(((wa - st.lobes[k] + Math.PI*3)%TAU) - Math.PI);
-            lobe = Math.max(lobe, Math.exp(-(d*d)/0.34));
+            lobe = Math.max(lobe, Math.exp(-(d*d)/0.075));
           }
-          rr *= 1.0 + lobeAmp*(lobe*0.95 - 0.22);
+          rr *= 1.0 + lobeAmp*(lobe*0.95 - 0.40);
         }
-        const u = j/radial;
+        const u = j/radial*wrap;
         let px = cx + (Nv.x*ct + Bv.x*sth)*rr;
         let py = cy + (Nv.y*ct + Bv.y*sth)*rr;
         let pz = cz + (Nv.z*ct + Bv.z*sth)*rr;
 
-        let scarM = 0;
-        if (isTrunk && st.scar){
-          const tt = Math.max(0, (src - (st.uOff||0))/(n0-1-(st.uOff||0)));
-          const wx = Nv.x*ct + Bv.x*sth, wz = Nv.z*ct + Bv.z*sth;
-          const wa = Math.atan2(wz, wx);
-          for (let k=0;k<st.scar.length;k++){
-            const sc = st.scar[k];
-            const dt = (tt - sc.t)/0.052;
-            let da = (((wa - sc.az + Math.PI*3)%TAU) - Math.PI)/0.62;
-            const d2 = dt*dt + da*da;
-            if (d2 < 1.0) scarM = Math.max(scarM, 1.0 - Math.sqrt(d2));
-          }
-        }
-
-        // real displacement, not a normal map. depth is bounded well under the
-        // burial depth of any child, so nothing ever separates at a joint.
+        // muscle: slow flutes that twist up the stem, so no section is a circle
+        const wax = Nv.x*ct + Bv.x*sth, waz = Nv.z*ct + Bv.z*sth;
+        const waz2 = Math.atan2(waz, wax);
+        let dead = st.dead;
         if (dispScale > 0 && !last){
-          const f = barkFissure(u, vv);
-          let d = -f * Math.min(0.0024, rr*dispScale);
-          // healed scar: pulled flat, with a raised roll around it
-          if (scarM > 0.001) d += (scarM > 0.55 ? -rr*0.10*(scarM-0.55)/0.45 : rr*0.055*scarM);
-          // wire spiral, a shallow helical groove
-          if (st.wire > 0){
-            const hx = (vv*3.1 - u);
-            const hf = Math.abs((hx - Math.floor(hx)) - 0.5);
-            if (hf > 0.40) d -= rr*0.055*sat((hf-0.40)/0.10);
+          const nx=wax, ny=(Nv.y*ct+Bv.y*sth), nz=waz;
+          let d = 0;
+          if (isTrunk){
+            const tt = Math.max(0, (src - st.uOff)/(n0-1-st.uOff));
+            d += rr*(0.070*Math.sin(waz2*3.0 + tt*9.0) + 0.045*Math.sin(waz2*5.0 - tt*13.0 + 1.0));
+            dead = shariMask(tt, waz2);
           }
-          const nx=(Nv.x*ct+Bv.x*sth), ny=(Nv.y*ct+Bv.y*sth), nz=(Nv.z*ct+Bv.z*sth);
+          const bark = -(1.0 - barkHeight(u, vv)) * Math.min(0.0034, rr*dispScale);
+          // dead wood is hollowed below the bark and grooved along the grain
+          const grain = (fbm3(Math.cos(th)*5.5, vv*1.6, Math.sin(th)*5.5, 3)-0.5);
+          const bare = grain*rr*(isTrunk ? 0.10 : 0.55) - (isTrunk ? rr*0.13 : 0.0);
+          const lip = isTrunk ? rr*0.055*4.0*dead*(1.0-dead) : 0.0;   // callus roll
+          d += lerp(bark, bare, dead) + lip;
           px += nx*d; py += ny*d; pz += nz*d;
         }
 
         const vi = M.vOff + i*(radial+1) + j;
         P[vi*3+0]=px; P[vi*3+1]=py; P[vi*3+2]=pz;
         UV[vi*2+0]=u; UV[vi*2+1]=vv;
-        RD[vi]=rr;
+        RD[vi]=rr/wrap;
         W[vi]=wgt;
         IN[vi*4+0]=orderN;
         IN[vi*4+1]=crotchAO;
-        IN[vi*4+2]=scarM;
-        IN[vi*4+3]=st.wire;
+        IN[vi*4+2]=0.0;
+        IN[vi*4+3]=dead;
       }
     }
 
@@ -3170,13 +2785,22 @@ void main(){
   vec3 alb = srgb2lin_(texture2D(uBarkCol, uvT).rgb);
 
   // height-derivative bump on top of the real vertex displacement
-  vec2 tsz = vec2(1.0/320.0, 1.0/640.0);
+  vec2 tsz = vec2(1.0/BARK_W_, 0.5/BARK_W_);
   float hL = texture2D(uBarkDat, uvT - vec2(tsz.x,0.0)).r;
   float hR = texture2D(uBarkDat, uvT + vec2(tsz.x,0.0)).r;
   float hD = texture2D(uBarkDat, uvT - vec2(0.0,tsz.y)).r;
   float hU = texture2D(uBarkDat, uvT + vec2(0.0,tsz.y)).r;
   float bumpAmt = mix(2.4, 0.55, twig);
-  vec3 nT = normalize(vec3((hL-hR)*bumpAmt, (hD-hU)*bumpAmt, 1.0));
+  vec2 bp = vec2(hL-hR, hD-hU)*bumpAmt;
+  // the plates scale with the girth of the stem but cork does not. thick wood
+  // gets a second, finer reading of the same relief so it never goes soft.
+  float big = smoothstep(0.005, 0.016, vRadius);
+  vec2 uvF = uvT*vec2(4.0,3.0) + vec2(0.37,0.11);
+  float fh = texture2D(uBarkDat, uvF).r;
+  bp += vec2(texture2D(uBarkDat, uvF-vec2(tsz.x,0.0)).r - texture2D(uBarkDat, uvF+vec2(tsz.x,0.0)).r,
+             texture2D(uBarkDat, uvF-vec2(0.0,tsz.y)).r - texture2D(uBarkDat, uvF+vec2(0.0,tsz.y)).r) * 1.5 * big;
+  alb *= mix(1.0, 0.50 + 0.85*fh, big*0.8);
+  vec3 nT = normalize(vec3(bp, 1.0));
   N = normalize(TBN * nT);
 
   // young wood is red-brown, smooth and shiny with strong lenticels;
@@ -3189,29 +2813,27 @@ void main(){
   float rough = mix(dat.g*0.92 + 0.14, 0.44 + dat.g*0.20, twig);
   float cav   = mix(dat.b, 0.86 + 0.14*dat.b, twig);
 
-  // wire spiral: a bruise on two older branches, correct and almost invisible
-  if (vInfo.w > 0.5){
-    float hx = fract(vTube.y*3.1 - vTube.x);
-    float groove = smoothstep(0.40, 0.50, abs(hx-0.5));
-    alb *= 1.0 - groove*0.28;
-    cav *= 1.0 - groove*0.30;
-    rough = mix(rough, rough*0.86, groove);
+  // jin and shari: bark gone, wood bleached silver, checked along the grain
+  float dead = smoothstep(0.25, 0.75, vInfo.w);
+  if (dead > 0.001){
+    float g1 = texture2D(uBarkDat, vec2(vTube.x*2.0, vTube.y*0.12)).r;
+    float g2 = texture2D(uBarkDat, vec2(vTube.x*5.0+0.3, vTube.y*0.30)).r;
+    float chk = smoothstep(0.50, 0.08, g1)*0.75;
+    vec3 bare = mix(vec3(0.27,0.225,0.175), vec3(0.45,0.405,0.335), g2);
+    bare = mix(bare, vec3(0.10,0.075,0.055), chk*0.80);
+    alb = mix(alb, bare, dead);
+    N = normalize(mix(N, normalize(vNrm), dead*0.75));
+    rough = mix(rough, 0.62, dead);
+    cav = mix(cav, 1.0 - chk*0.5, dead);
   }
-  // healed pruning scar: callus roll bright, centre smooth and pale
-  float scar = vInfo.z;
-  if (scar > 0.001){
-    float core = smoothstep(0.55, 0.95, scar);
-    float roll = smoothstep(0.10, 0.52, scar) * (1.0 - core);
-    alb  = mix(alb, vec3(0.108, 0.086, 0.068), core*0.85);
-    alb  = mix(alb, alb*1.22, roll*0.6);
-    rough = mix(rough, 0.52, core*0.8);
-    cav   = mix(cav, 1.0, roll*0.4);
-  }
+  // callus: the living edge rolls over the dead wood
+  float roll = smoothstep(0.02,0.25,vInfo.w)*(1.0-smoothstep(0.25,0.5,vInfo.w));
+  alb = mix(alb, vec3(0.115,0.062,0.040), roll*0.7);
 
   // moss lives in the crotches and the fissures, never on the exposed ridges
   float crotch = vInfo.y;
   float moss = smoothstep(0.62, 0.05, crotch) * dat.a * (1.0 - twig*0.75);
-  moss *= smoothstep(0.10, 0.55, 1.0 - dat.r);
+  moss *= smoothstep(0.10, 0.55, 1.0 - dat.r) * (1.0 - dead);
   alb = mix(alb, uMossCol * (0.60 + 0.75*dat.a), clamp(moss*1.25, 0.0, 0.92));
   rough = mix(rough, 0.94, moss);
 
@@ -3247,11 +2869,11 @@ function makeWoodMaterial(){
     uniforms: litUniforms({
       uBarkCol:  { value: TEX.barkColor },
       uBarkDat:  { value: TEX.barkData },
-      uYoungBark:{ value: new THREE.Vector3(0.132, 0.068, 0.046) },
+      uYoungBark:{ value: new THREE.Vector3(0.120, 0.074, 0.050) },
       uMossCol:  { value: new THREE.Vector3(0.052, 0.098, 0.034) },
-      uPomDepth: { value: CFG.pom ? 0.0013 : 0.0 }   // metres of bark relief
+      uPomDepth: { value: CFG.pom ? 0.0011 : 0.0 }   // metres of bark relief
     }),
-    defines: litDefines(CFG.pom ? { USE_POM: '1' } : {}),
+    defines: litDefines(Object.assign({ BARK_W_: BARK_W.toFixed(1), RIM: '1' }, CFG.pom ? { USE_POM: '1' } : {})),
     vertexShader: WOOD_VERT,
     fragmentShader: WOOD_FRAG,
     side: THREE.FrontSide,
@@ -3278,70 +2900,61 @@ function makeWoodDepthMaterial(){
    petal hinges, so a bud is genuinely a folded flower and not a second mesh.
    ========================================================================= */
 
-const PETAL_LEN = 0.0086;      // metres. flower reads ~20mm across, which is
-                               // what prunus incisa actually is.
-const PED_LEN   = 0.0102;
-const HYP_LEN   = 0.0040;
-const HINGE_R   = 0.00155;
-const HYP_TOP   = PED_LEN + HYP_LEN;
-
-/* petal outline, 3 vertices per row, 4 rows. the middle vertex of the top row
-   sits low: that is the apical notch every prunus petal has. */
-/* At hw 0.70 a petal was 1.4x as wide as it was long, so five of them
-   overlapped by two thirds and the flower read as a disc rather than as five
-   petals. Roughly square is what a prunus petal actually is. */
-const PETAL_ROWS = [
-  { y:0.000, hw:0.115, cy:0.000 },
-  { y:0.390, hw:0.400, cy:0.390 },
-  { y:0.775, hw:0.525, cy:0.775 },
-  { y:0.985, hw:0.470, cy:0.878 }
-];
-/* five columns. three gives a pentagon, and a pentagon reads as origami. */
-const PETAL_COLS = [-1.0, -0.60, 0.0, 0.60, 1.0];
-function petalCup(x, y){ return -(0.130*y*y + 0.300*x*x*y); }
-
+/* One instance is one shoot of Pinus thunbergii: stiff needles in pairs, each
+   pair sharing a sheath, spiralling up a short stub of new wood. The inner
+   ones stand nearly upright, the outer ones splay and curve back toward the
+   light, and a pale resinous bud sits in the middle. About 25:1 length to
+   width — shorter than that and a tuft reads as a plastic star. */
+const NEEDLE_L = 0.0205, NEEDLE_W = MOBILE ? 0.00050 : 0.00034;
 function buildFlowerGeometry(){
   const pos=[], nrm=[], uv=[], idx=[];
-  let base = 0;
-  const push = (x,y,z, nx,ny,nz, u,v) => {
-    pos.push(x,y,z); nrm.push(nx,ny,nz); uv.push(u,v);
-    return (pos.length/3)-1;
-  };
-
-  /* ---- a pine needle spray. ~15 thin tapered blades fan upward and
-     outward from the shoot tip, tips arcing slightly down. One instance
-     is one mini-spray; a pad reads as dozens of them. ---------------------- */
-  {
-    const R = makeRand(31415);
-    const NN = 26;
-    for (let k=0;k<NN;k++){
-      const az0 = (k/NN)*TAU + R.range(-0.35, 0.35);
-      const el  = R.range(0.25, 0.95);          // lean outward but stay up — pads, not sea urchins
-      const L   = R.range(0.62, 1.0)*0.0115;
-      const W   = 0.00052*(1.0+0.35*R());
-      const dx = Math.sin(el)*Math.cos(az0), dy = Math.cos(el), dz = Math.sin(el)*Math.sin(az0);
-      const sx = -Math.sin(az0), sz = Math.cos(az0);       // blade side vector
-      const droop = R.range(0.04, 0.28)*L;
-      const bx = dx*0.0011, by = 0.0003, bz = dz*0.0011;
-      const tx = bx + dx*L, ty = by + dy*L - droop, tz = bz + dz*L;
-      const tipW = W*0.10;
-      let nX = dz, nY = 0.55, nZ = -dx;                    // blade normal, biased skyward
-      const nl = Math.hypot(nX, nY, nZ); nX/=nl; nY/=nl; nZ/=nl;
-      base = pos.length/3;
-      push(bx - sx*W,    by, bz - sz*W,    nX,nY,nZ, 0,0);
-      push(bx + sx*W,    by, bz + sz*W,    nX,nY,nZ, 1,0);
-      push(tx - sx*tipW, ty, tz - sz*tipW, nX,nY,nZ, 0,1);
-      push(tx + sx*tipW, ty, tz + sz*tipW, nX,nY,nZ, 1,1);
-      idx.push(base,base+1,base+2, base+1,base+3,base+2);
+  const push = (p, n, u, v) => { pos.push(p.x,p.y,p.z); nrm.push(n.x,n.y,n.z); uv.push(u,v); };
+  const R = makeRand(31415), V=(x,y,z)=>new THREE.Vector3(x,y,z);
+  const PAIRS = MOBILE ? 20 : 40;
+  for (let k=0;k<PAIRS;k++){
+    const f = (k+0.5)/PAIRS;                       // 0 outermost, 1 at the bud
+    const az = k*2.39996 + R.range(-0.25,0.25);
+    const el0 = lerp(1.24, 0.12, Math.pow(f,0.85)) + R.range(-0.10,0.10);
+    const L0 = NEEDLE_L*lerp(0.96,0.80,f)*R.range(0.86,1.08);
+    const base = V(Math.cos(az)*0.0007, lerp(-0.0010,0.0048,f), Math.sin(az)*0.0007);
+    const twist = R.range(0,TAU);
+    for (let s=-1;s<=1;s+=2){
+      const a=az+s*0.085*Math.cos(twist), el=el0+s*0.075*Math.sin(twist);
+      const d=V(Math.sin(el)*Math.cos(a), Math.cos(el), Math.sin(el)*Math.sin(a));
+      const side=V(R.gauss(),R.gauss(),R.gauss()).cross(d).normalize();
+      const nn=V().crossVectors(d,side).normalize(); if (nn.y<0) nn.negate();
+      const lift=0.13*Math.sin(el);                // gravity loses: tips turn up
+      const L=L0*R.range(0.95,1.04);
+      const b0=pos.length/3;
+      const rows=[[0,0.80],[0.50,1.0],[0.86,0.72]];
+      for (const [t,w] of rows){
+        const c=base.clone().addScaledVector(d,L*t); c.y+=L*lift*t*t;
+        for (let q=-1;q<=1;q+=2){
+          const n=nn.clone().addScaledVector(side,q*0.85).normalize();   // reads as round
+          push(c.clone().addScaledVector(side,q*w*NEEDLE_W), n, q*0.5+0.5, t);
+        }
+      }
+      const tip=base.clone().addScaledVector(d,L); tip.y+=L*lift;
+      push(tip, nn, 0.5, 1);
+      idx.push(b0,b0+1,b0+2, b0+1,b0+3,b0+2, b0+2,b0+3,b0+4, b0+3,b0+5,b0+4, b0+4,b0+5,b0+6);
     }
   }
-
+  { // the bud. uv.x = 2 tells the shader this is not a needle
+    const b0=pos.length/3, S=5, r=0.00085;
+    for (const [y,k] of [[0.0030,0.8],[0.0058,1.0]]) for (let j=0;j<S;j++){
+      const a=j/S*TAU, n=V(Math.cos(a),0.25,Math.sin(a)).normalize();
+      push(V(Math.cos(a)*r*k,y,Math.sin(a)*r*k), n, 2, 0.5);
+    }
+    push(V(0,0.0098,0), V(0,1,0), 2, 1);
+    for (let j=0;j<S;j++){ const j1=(j+1)%S;
+      idx.push(b0+j,b0+S+j,b0+j1, b0+j1,b0+S+j,b0+S+j1, b0+S+j,b0+2*S,b0+S+j1); }
+  }
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos),3));
   g.setAttribute('normal',   new THREE.BufferAttribute(new Float32Array(nrm),3));
   g.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uv),2));
   g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx),1));
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.006, 0), 0.016);
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.010, 0), 0.026);
   g.userData.tris = idx.length/3;
   g.userData.verts = pos.length/3;
   return g;
@@ -3353,8 +2966,9 @@ function buildFlowerGeometry(){
    input to the sway field is a world position. Nothing else.
    -------------------------------------------------------------------------- */
 const FLOWER_VERT_CORE = `
-attribute vec4  aFlower;   // tone(new↔old needles), droop, unused, seed
+attribute vec4  aFlower;   // tone(new↔old needles), droop, occlusion, seed
 attribute float aFW;       // sway weight
+attribute vec3  aDome;     // outward normal of the cloud this shoot sits on
 
 void flowerVertex(out vec3 wp, out vec3 wn, out float rt, out float part, out vec4 fl){
   fl   = aFlower;
@@ -3365,10 +2979,11 @@ void flowerVertex(out vec3 wp, out vec3 wn, out float rt, out float part, out ve
   vec3 ln = normal;
 
   // per-spray character: size jitter, a slight outward spread, and droop
-  float s = 0.85 + 0.30*fl.w;
-  lp.xz *= 1.0 + fl.y*0.35;
+  float s = 0.92 + 0.16*fl.w;
+  lp.xz *= 1.0 + fl.y*0.18;
   lp *= s;
-  lp.y -= fl.y*0.20*length(lp.xz);
+  lp.y -= fl.y*0.10*length(lp.xz);
+  part = step(1.5, uv.x);
 
   // per-instance uniform scale + orientation live in instanceMatrix
   vec4 ip = instanceMatrix * vec4(lp, 1.0);
@@ -3376,7 +2991,10 @@ void flowerVertex(out vec3 wp, out vec3 wn, out float rt, out float part, out ve
   vec3 anchor = (modelMatrix * (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0))).xyz;
 
   mat3 im = mat3(instanceMatrix);
-  wn = normalize(mat3(modelMatrix) * normalize(im * ln));
+  // needles are too thin to shade one by one at this distance. leaning each
+  // normal toward its cloud's surface is what makes a pad light as one volume.
+  vec3 nn = normalize(im * ln);
+  wn = normalize(mat3(modelMatrix) * normalize(mix(nn, normalize(aDome), 0.52)));
 
   wp = wp4.xyz;
   // rigid: the whole spray rides its twig tip exactly
@@ -3419,19 +3037,26 @@ varying float vDist;
 
 void main(){
   vec3 N = normalize(vNrm);
-  if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(cameraPosition - vWorld);
+  // a normal borrowed from the cloud can face away from the eye, and there the
+  // specular masking term divides by nothing. bring it back over the horizon.
+  N = normalize(N + V*max(0.0, 0.22 - dot(N, V)));
 
-  // dark olive at the fascicle, yellow-green toward the needle tip, and the
-  // current year's growth a touch brighter than last year's
+  // dark at the sheath, blue-green along the blade, a paler tip. the shoots at
+  // the top of a cloud are this year's and carry more yellow.
   float t = clamp(vRT, 0.0, 1.0);
-  vec3 alb = mix(uNeedleBase, uNeedleTip, smoothstep(0.15, 1.0, t));
-  alb = mix(alb, uNeedleYoung, smoothstep(0.68, 1.0, vFlower.x)*0.50);
-  // the spray is densest at its heart — fake a little self-shadow
-  alb *= 0.72 + 0.38*t;
-  float rough = 0.86 - 0.10*t;
+  float occ = vFlower.z;
+  vec3 alb = mix(uNeedleBase, uNeedleTip, smoothstep(0.05, 0.85, t));
+  float fresh = smoothstep(0.62, 1.0, occ) * (0.35 + 0.65*vFlower.x);
+  alb = mix(alb, uNeedleYoung, fresh*0.62*smoothstep(0.1,0.7,t));
+  alb *= 0.82 + 0.36*vFlower.w;
+  float inner = mix(0.34, 1.0, smoothstep(0.0, 0.62, t));    // the heart of a tuft is dark
+  float ao = occ * inner;
+  float trans = 0.62;
+  if (vPart > 0.5){ alb = mix(vec3(0.20,0.105,0.055), vec3(0.52,0.42,0.30), t); trans = 0.0; ao = occ; }
+  float rough = 0.58;
 
-  vec3 col = shadeSurface(vWorld, N, V, alb, rough, 0.0, 0.92, 1.0, 0.0, vec3(1.0), 0.7, 1.0);
+  vec3 col = shadeSurface(vWorld, N, V, alb, rough, 0.0, ao, 1.0, trans, vec3(1.10,1.25,0.40), 0.42, 1.0);
   gl_FragColor = vec4(col, vDist);
 }
 `;
@@ -3475,6 +3100,7 @@ function buildBlossoms(){
 
   const flowerAttr = new Float32Array(count*4);
   const wAttr = new Float32Array(count);
+  const dAttr = new Float32Array(count*3);
   const mesh = new THREE.InstancedMesh(g, null, count);
   mesh.frustumCulled = false;
 
@@ -3490,29 +3116,31 @@ function buildBlossoms(){
     q.setFromUnitVectors(up, s.dir);
     q2.setFromAxisAngle(s.dir, R.range(0,TAU));
     q.premultiply(q2);
-    const scale = R.range(0.78, 1.46);
+    const scale = s.scale;
     sc.set(scale, scale, scale);
     m.compose(s.pos, q, sc);
     mesh.setMatrixAt(i, m);
 
     flowerAttr[i*4+0] = R();                              // this year / last year tone
     flowerAttr[i*4+1] = Math.pow(R(), 1.6)*0.85;          // droop bias: mostly perky
-    flowerAttr[i*4+2] = 0.0;
+    flowerAttr[i*4+2] = s.ao;
     flowerAttr[i*4+3] = R();
     wAttr[i] = s.w;
+    dAttr[i*3]=s.dome.x; dAttr[i*3+1]=s.dome.y; dAttr[i*3+2]=s.dome.z;
   }
   mesh.instanceMatrix.needsUpdate = true;
   g.setAttribute('aFlower', new THREE.InstancedBufferAttribute(flowerAttr,4));
   g.setAttribute('aFW',     new THREE.InstancedBufferAttribute(wAttr,1));
+  g.setAttribute('aDome',   new THREE.InstancedBufferAttribute(dAttr,3));
 
   const uni = litUniforms({
-    uNeedleBase: { value: new THREE.Vector3(0.013, 0.042, 0.009) },
-    uNeedleTip:  { value: new THREE.Vector3(0.052, 0.112, 0.028) },
-    uNeedleYoung:{ value: new THREE.Vector3(0.105, 0.170, 0.048) }
+    uNeedleBase: { value: new THREE.Vector3(0.008, 0.020, 0.008) },
+    uNeedleTip:  { value: new THREE.Vector3(0.030, 0.068, 0.019) },
+    uNeedleYoung:{ value: new THREE.Vector3(0.105, 0.145, 0.022) }
   });
   mesh.material = new THREE.ShaderMaterial({
     uniforms: uni,
-    defines: litDefines(),
+    defines: litDefines({ RIM: '1', SHEEN: '0.22' }),
     vertexShader: FLOWER_VERT,
     fragmentShader: FLOWER_FRAG,
     side: THREE.DoubleSide,
@@ -3662,9 +3290,9 @@ void main(){
    wire that actually anchors the tree. Soil is instanced akadama and pumice.
    ========================================================================= */
 
-const POT = { A:0.1700, B:0.1700, H:0.0920, FOOT:0.0120, SOIL_Y:0.0830 };
+const POT = { A:0.2050, B:0.1420, H:0.0560, FOOT:0.0110, SOIL_Y:0.0500 };
 /* the tree is not planted in the middle of the pot. it never is. */
-const TREE_OFF_X = -0.0295, TREE_OFF_Z = 0.0155;
+const TREE_OFF_X = 0.0340, TREE_OFF_Z = -0.0080;
 
 /* one shader for every static surface in the piece. the mode is a compile
    time define, so there is exactly one code path to validate. */
@@ -3753,12 +3381,13 @@ void main(){
   alb = mix(thin, deep, clamp(pool*0.85 + gz.g*0.35, 0.0, 1.0));
   alb = mix(alb, vec3(0.085,0.062,0.046), gz.b*0.75*(1.0-pool*0.6));
   // crazing: hairline brown-stained cracks, and they catch a little light
-  float cz = smoothstep(0.42, 0.98, gz.r);
+  float cz = smoothstep(0.42, 0.98, gz.r) * (1.0 - vExtra.w);   // bare clay does not craze
   alb = mix(alb, alb*vec3(0.44,0.40,0.36), cz*0.80);
   rough = mix(uParams.x, 0.42, cz*0.7) * (0.86 + 0.30*gz.a);
   rough = mix(rough, rough*1.9, vExtra.w);          // unglazed foot
-  alb = mix(alb, vec3(0.118,0.086,0.070), vExtra.w);
-  N = bumpFromMap(uMap, uvc, vec2(1.0/384.0), 0.55 + cz*2.2, N, vWorld, 0);
+  alb = mix(alb, vec3(0.092,0.058,0.043)*(0.80+0.40*gz.g), vExtra.w);
+  if (vExtra.w > 0.5) N = bumpFromMap(uMap, uvc*2.0, vec2(1.0/384.0), 0.30, N, vWorld, 3);   // tooth of the clay
+  else N = bumpFromMap(uMap, uvc, vec2(1.0/384.0), 0.55 + cz*2.2, N, vWorld, 0);
   cav = mix(1.0, 0.72, pool);
   spec = 1.35;
 #elif defined(MODE_WOOD)
@@ -3771,6 +3400,9 @@ void main(){
 #elif defined(MODE_CLAY)
   vec4 cl = texture2D(uMap, uvc);
   alb = srgb2lin_(cl.rgb) * uTint;
+  // backdrop only: painted lighter behind the canopy, falling away to the corners
+  vec2 hd = (vWorld.xy - vec2(0.02, 0.62)) / vec2(0.80, 0.62);
+  alb *= mix(1.0, 0.16 + 1.00*exp(-dot(hd,hd)), uParams2.w);
   cav = mix(1.0, cl.a, 0.8);
   N = bumpFromMap(uMap, uvc, vec2(1.0/384.0), 1.6, N, vWorld, 3);
 #elif defined(MODE_TATAMI)
@@ -3937,22 +3569,22 @@ function superEllipse(th, n, out){
 /* profile: [ scale, y, pool, unglazed, sharp ] walked once around the section */
 const POT_PROFILE = [
   [0.000, 0.0000, 0.95, 1.0, 1],   // underside centre
-  [0.680, 0.0000, 0.80, 1.0, 0],
-  [0.735, 0.0000, 0.65, 1.0, 1],   // foot ring outer edge
-  [0.760, 0.0114, 0.55, 0.75, 1],
-  [0.810, 0.0187, 0.30, 0.15, 0],
-  [0.880, 0.0311, 0.14, 0.0,  0],
-  [0.940, 0.0501, 0.05, 0.0,  0],
-  [0.978, 0.0701, 0.06, 0.0,  0],
-  [0.992, 0.0780, 0.34, 0.0,  1],  // undercut below the lip
-  [1.000, 0.0837, 0.10, 0.0,  1],  // lip flare
-  [1.000, 0.0917, 0.00, 0.0,  1],  // lip top outer
-  [0.958, 0.0920, 0.22, 0.0,  1],  // lip top inner
-  [0.944, 0.0812, 0.55, 0.0,  0],  // inner wall
-  [0.918, 0.0476, 0.72, 0.0,  0],
-  [0.892, 0.0263, 0.90, 0.0,  1],  // inner floor fillet
-  [0.700, 0.0203, 0.95, 0.0,  0],
-  [0.000, 0.0194, 0.98, 0.0,  0]   // inner floor centre
+  [0.770, 0.0000, 0.80, 1.0, 0],
+  [0.830, 0.0000, 0.65, 1.0, 0],
+  [0.866, 0.0050, 0.45, 1.0, 0],   // the wall turns up in one soft radius
+  [0.888, 0.0140, 0.30, 1.0, 0],
+  [0.908, 0.0290, 0.14, 1.0, 0],
+  [0.927, 0.0470, 0.05, 1.0, 0],
+  [0.943, 0.0640, 0.06, 1.0, 0],
+  [0.950, 0.0735, 0.40, 1.0, 1],   // undercut below the lip
+  [0.992, 0.0785, 0.10, 1.0, 1],   // lip flare
+  [1.000, 0.0890, 0.00, 1.0, 1],
+  [0.990, 0.0920, 0.00, 1.0, 1],   // lip top
+  [0.944, 0.0905, 0.35, 1.0, 1],
+  [0.930, 0.0476, 0.72, 1.0, 0],
+  [0.892, 0.0263, 0.90, 1.0, 1],   // inner floor fillet
+  [0.700, 0.0203, 0.95, 1.0, 0],
+  [0.000, 0.0194, 0.98, 1.0, 0]    // inner floor centre
 ];
 
 function buildPot(){
@@ -3966,9 +3598,9 @@ function buildPot(){
       superEllipse(th, 2.0, se);
       const x = se[0]*POT.A*P[0];
       const z = se[1]*POT.B*P[0];
-      pos.push(x, P[1], z);
+      pos.push(x, P[1]*POT.H/0.0920, z);
       uv.push(j/SEG*3.0, k/(N-1)*2.2);
-      ex.push(1.0, P[2], 0.0, P[3]);
+      ex.push(1.0, P[2], 0.0, 1.0);      // unglazed all over: pines wear plain clay
       nrm.push(0,0,0);
     }
   };
@@ -3990,7 +3622,7 @@ function buildPot(){
     for (let j=0;j<=SEG;j++){
       const i=(k*(SEG+1)+j)*3;
       // bias the normal toward the local section plane so the edge reads crisp
-      const kn = (k<8) ? 1.0 : -1.0;
+      const kn = (k<9) ? -1.0 : 1.0;
       nrmA[i+1] = nrmA[i+1]*0.35 + kn*0.42;
     }
   }
@@ -4019,10 +3651,10 @@ function buildPotFeet(){
   const SEG = 84, h = POT.FOOT;
   // profile pairs: [radiusFactor, y, extra.R]
   const prof = [
-    [0.600, -h,   0.62],   // ring bottom outer
-    [0.625, 0.0,  0.62],   // ring top outer (meets the bowl underside)
-    [0.545, 0.0,  0.50],   // ring top inner
-    [0.560, -h,   0.50]    // ring bottom inner
+    [0.770, -h,   0.62],   // ring bottom outer
+    [0.790, 0.0,  0.62],   // ring top outer (meets the bowl underside)
+    [0.715, 0.0,  0.50],   // ring top inner
+    [0.730, -h,   0.50]    // ring bottom inner
   ];
   const start = [];
   for (let k=0;k<prof.length;k++){
@@ -4030,7 +3662,7 @@ function buildPotFeet(){
     for (let j=0;j<=SEG;j++){
       const th=(j%SEG)/SEG*TAU;
       const r = POT.A*prof[k][0];
-      pos.push(Math.cos(th)*r, prof[k][1], Math.sin(th)*r);
+      pos.push(Math.cos(th)*r, prof[k][1], Math.sin(th)*r*POT.B/POT.A);
       uv.push(j/SEG*5.0, k*0.5);
       ex.push(prof[k][2], 0.55, 0.0, 1.0);
       nrm.push(0,0,0);
@@ -4098,8 +3730,8 @@ function buildDrainage(){
 function soilHeight(x, z){
   const rr = Math.hypot(x/(POT.A*0.90), z/(POT.B*0.90));
   const dome = Math.cos(sat(rr)*Math.PI*0.5);
-  return POT.SOIL_Y + Math.pow(dome, 1.35)*0.0340 - Math.pow(sat(rr),3.0)*0.0030
-       + (fbm3(x*38, 3.3, z*38, 3)-0.5)*0.0035;
+  return POT.SOIL_Y + Math.pow(dome, 1.35)*0.0260 - Math.pow(sat(rr),3.0)*0.0030
+       + (fbm3(x*38, 3.3, z*38, 3)-0.5)*0.0110;
 }
 function inSoil(x,z){ return (x/(POT.A*0.935))**2 + (z/(POT.B*0.935))**2 < 1.0; }
 
@@ -4141,7 +3773,7 @@ function buildSoilBed(){
   const mat = makeStdMaterial('SOIL', {
     map: TEX.soil, rough: 0.88,
     tint:  new THREE.Vector3(0.72,0.66,0.60),
-    tint2: new THREE.Vector3(0.205,0.305,0.100),
+    tint2: new THREE.Vector3(0.085,0.120,0.030),
     uvx:1.0, uvy:1.0, aoStrength: 0.85
   });
   const m = new THREE.Mesh(g, mat);
@@ -4153,7 +3785,7 @@ function buildSoilBed(){
 function buildGranules(){
   /* river pebbles — smooth, rounded, warm: the bed should read as a sowing of
      pebbles through the moss, not as a pile of akadama crumbs */
-  const base = new THREE.IcosahedronGeometry(1.0, 1);
+  const base = new THREE.IcosahedronGeometry(1.0, 2);
   const p = base.attributes.position;
   const arr = p.array;
   for (let i=0;i<p.count;i++){
@@ -4161,8 +3793,7 @@ function buildGranules(){
     const k = 0.90 + 0.20*hash3i(Math.round(x*97),Math.round(y*97),Math.round(z*97));
     arr[i*3]*=k; arr[i*3+1]*=k*0.86; arr[i*3+2]*=k;
   }
-  base.computeVertexNormals();
-  const g = new THREE.InstancedBufferGeometry();
+  const g = new THREE.InstancedBufferGeometry();     // sphere normals: water-worn
   if (base.index) g.index = base.index;      // polyhedra come back non-indexed
   g.setAttribute('position', base.attributes.position);
   g.setAttribute('normal',   base.attributes.normal);
@@ -4177,8 +3808,8 @@ function buildGranules(){
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(),
         e = new THREE.Euler(), s = new THREE.Vector3(), pv = new THREE.Vector3();
   const aka=[0,0,0], aka2=[0,0,0], pum=[0,0,0], tan=[0,0,0], kir=[0,0,0];
-  hexToLinear(0x9a6a4e, aka); hexToLinear(0x7b5440, aka2);
-  hexToLinear(0xd9d4c8, pum); hexToLinear(0xbfae94, tan); hexToLinear(0x837f74, kir);
+  hexToLinear(0x7a5b48, aka); hexToLinear(0x5e4638, aka2);
+  hexToLinear(0x6f6a62, pum); hexToLinear(0x6a5d50, tan); hexToLinear(0x5f5c55, kir);
   let placed=0, guard=0;
   while (placed < N && guard < N*22){
     guard++;
@@ -4188,7 +3819,7 @@ function buildGranules(){
     if (!inSoil(x,z)) continue;
     // keep clear of the trunk footprint
     if (Math.hypot(x-TREE_OFF_X, z-TREE_OFF_Z) < 0.034) continue;
-    const scale = R.range(0.0038, 0.0098) * (R.chance(0.10)? 1.45 : 1.0);
+    const scale = R.range(0.0014, 0.0034);
     const y = soilHeight(x,z) + scale*R.range(0.02, 0.35);
     pv.set(x,y,z);
     e.set(R.range(-0.4,0.4), R.range(0,TAU), R.range(-0.4,0.4));
@@ -4219,7 +3850,7 @@ function buildGranules(){
 
 function buildMossTufts(){
   const pos=[],nrm=[],uv=[],idx=[];
-  const H=0.0072, W=0.0060;
+  const H=0.0027, W=0.0040;
   for (let q=0;q<3;q++){
     const a=q*Math.PI/3.0 + 0.3;
     const sx=Math.cos(a), sz=Math.sin(a);
@@ -4247,13 +3878,13 @@ function buildMossTufts(){
   while(placed<N && guard<N*22){
     guard++;
     const th=R.range(0,TAU), rr=Math.sqrt(R());
-    const se=[0,0]; superEllipse(th,4.4,se);
+    const se=[0,0]; superEllipse(th,2.0,se);
     const x=se[0]*POT.A*0.930*rr, z=se[1]*POT.B*0.930*rr;
     if(!inSoil(x,z)) continue;
     const dn=Math.hypot(x-TREE_OFF_X,z-TREE_OFF_Z);
     let dens = 0.58 + smooth(0.70,0.99,rr)*0.42 + smooth(0.095,0.026,dn)*0.55;
     dens *= sat(0.55 + fbm3(x*26+7,1.7,z*26+3,4)*1.1);
-    if (dn < 0.021) continue;
+    if (dn < 0.046) continue;
     if (R() > dens) continue;
     const y=soilHeight(x,z)-0.0006;
     pv.set(x,y,z);
@@ -4273,8 +3904,8 @@ function buildMossTufts(){
   g.setAttribute('aExtra', new THREE.InstancedBufferAttribute(ext,4));
   mesh.material = makeStdMaterial('MOSS', {
     map: TEX.moss, instanced:true, twoSided:true,
-    tint:  new THREE.Vector3(1.0,1.0,1.0),
-    tint2: new THREE.Vector3(0.86,1.06,0.62)
+    tint:  new THREE.Vector3(1.45,1.55,0.90),
+    tint2: new THREE.Vector3(2.10,2.05,0.85)
   });
   mesh.userData.depthMaterial = new THREE.ShaderMaterial({
     uniforms: { uMap:{value:TEX.moss}, uParams:{value:new THREE.Vector4(0,0,1,1)} },
@@ -4354,7 +3985,7 @@ const SCROLL_POS = { x:-0.30, w:0.30, y0:0.34, y1:1.62, z:ROOM.z0+0.008 };
 const KUSA   = { x:-0.34, z:-0.14 };
 const POT_Y  = ALCOVE.y + SHOKU.h;              // 0.250
 const TREE_BASE_Y = POT_Y + POT.FOOT + POT.SOIL_Y;
-const TREE_ROT_Y = 0.554;
+const TREE_ROT_Y = 0.0;      // the front of the tree is world +Z
 
 /* ---- geometry helpers ---------------------------------------------------- */
 function boxGeo(w,h,d, uvScale, ao){
@@ -4390,7 +4021,7 @@ function xform(g, x,y,z, rx,ry,rz){
 }
 function mergeGeos(list){
   let vc=0, ic=0;
-  for (const g of list){ vc += g.attributes.position.count; ic += g.index ? g.index.count : 0; }
+  for (const g of list){ vc += g.attributes.position.count; ic += g.index ? g.index.count : g.attributes.position.count; }
   const P=new Float32Array(vc*3), N=new Float32Array(vc*3), U=new Float32Array(vc*2), E=new Float32Array(vc*4);
   const I= vc>65535 ? new Uint32Array(ic) : new Uint16Array(ic);
   let vo=0, io=0;
@@ -4401,9 +4032,10 @@ function mergeGeos(list){
     U.set(g.attributes.uv.array, vo*2);
     if (g.attributes.aExtra) E.set(g.attributes.aExtra.array, vo*4);
     else for(let i=0;i<c;i++){ E[(vo+i)*4]=1; }
-    const gi=g.index.array;
-    for (let i=0;i<gi.length;i++) I[io+i]=gi[i]+vo;
-    vo+=c; io+=gi.length;
+    // polyhedra come back non-indexed; walk their vertices in order
+    const gi = g.index ? g.index.array : null, n = gi ? gi.length : c;
+    for (let i=0;i<n;i++) I[io+i]=(gi ? gi[i] : i)+vo;
+    vo+=c; io+=n;
   }
   const out=new THREE.BufferGeometry();
   out.setAttribute('position', new THREE.BufferAttribute(P,3));
@@ -4424,16 +4056,17 @@ function buildStones(){
   const R = makeRand(90917);
   const parts = [];
   const addStone = (cx, cz, rad, squash, rot, rough) => {
-    const geo = new THREE.IcosahedronGeometry(1.0, rough ? 1 : 3);
+    const geo = new THREE.IcosahedronGeometry(1.0, 9);
     const p = geo.attributes.position;
     for (let i=0;i<p.count;i++){
       const x=p.getX(i), y=p.getY(i), z=p.getZ(i);
       const l = Math.hypot(x,y,z) || 1;
       const nz = fbm3(x*1.9+7.3, y*1.9+2.1, z*1.9+4.7, 3) - 0.5;
-      const r = 1.0 + nz*(rough ? 0.34 : 0.10);
+      const r = 1.0 + nz*(rough ? 0.95 : 0.10);
       p.setXYZ(i, x/l*r, y/l*r, z/l*r);
+      if (!rough) geo.attributes.normal.setXYZ(i, x/l, y/l, z/l);
     }
-    geo.computeVertexNormals();
+    if (rough) geo.computeVertexNormals();
     const sy = rad*squash;
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0,1,0), rot);
@@ -4445,36 +4078,16 @@ function buildStones(){
     parts.push(geo);
   };
 
-  // the ring of rounded stones, skipping the root zone
-  const spots = [
-    [ -0.088,  0.030, 0.040, 0.72],   // big, left
-    [ -0.052,  0.088, 0.034, 0.62],   // front-left hero
-    [  0.082,  0.052, 0.028, 0.66],   // right
-    [  0.096, -0.048, 0.032, 0.70],   // right-back
-    [ -0.104, -0.042, 0.026, 0.64],   // left-back
-    [  0.030,  0.104, 0.024, 0.58],   // front
-    [ -0.020, -0.112, 0.022, 0.62],   // back
-    [  0.118,  0.008, 0.020, 0.60]    // far right rim
-  ];
-  for (const [x,z,rad,sq] of spots){
-    if (Math.hypot(x-TREE_OFF_X, z-TREE_OFF_Z) < 0.052) continue;
-    addStone(x, z, rad*R.range(0.92,1.08), sq*R.range(0.94,1.06), R.range(0,TAU), false);
-  }
-  // two angular greys, tucked low between the rounds
-  addStone(-0.070, 0.058, 0.019, 0.52, R.range(0,TAU), true);
-  addStone(-0.046, 0.044, 0.014, 0.48, R.range(0,TAU), true);
-  // a pebble skirt where the moss meets the rim
-  for (let i=0;i<14;i++){
-    const th = R.range(0, TAU);
-    const rr = R.range(0.128, 0.140);
-    const x = Math.cos(th)*rr, z = Math.sin(th)*rr*(POT.B/POT.A);
-    addStone(x, z, R.range(0.006, 0.011), 0.55, R.range(0,TAU), false);
-  }
+  // one group, off to the light side, set like a small outcrop. three sizes,
+  // sunk deep, nothing symmetrical — and nothing near the roots.
+  addStone(-0.128,  0.020, 0.024, 0.62, 0.7, true);
+  addStone(-0.100,  0.050, 0.014, 0.55, 2.1, true);
+  addStone(-0.152, -0.012, 0.012, 0.60, 4.0, true);
 
   const merge = mergeGeos(parts);
   const mat = makeStdMaterial('CLAY', {
     map: TEX.clay, rough: 0.54,
-    tint: new THREE.Vector3(0.610, 0.598, 0.565), uvx: 2.4, uvy: 2.4, aoStrength: 0.65
+    tint: new THREE.Vector3(0.300, 0.300, 0.295), uvx: 2.4, uvy: 2.4, aoStrength: 0.65
   });
   const m = new THREE.Mesh(merge, mat);
   m.userData.depthMaterial = staticDepthMaterial(false);
@@ -4496,7 +4109,7 @@ function buildRoom(){
     xform(planeGeo(W*2.6, H*2.0, 1, 1, 1.0), cx, cy*1.15, ROOM.z0-0.06, 0, 0, 0),
     makeStdMaterial('CLAY', {
       map: TEX.clay, rough: 0.96,
-      tint: new THREE.Vector3(0.700, 0.678, 0.640), uvx:0.20, uvy:0.20, aoStrength: 0.30
+      tint: new THREE.Vector3(0.560, 0.590, 0.590), uvx:0.20, uvy:0.20, aoStrength: 0.30, extraB: 1.0
     }));
   back.name='backdrop'; back.userData.depthMaterial = staticDepthMaterial(false);
   back.userData.noShadow = true;
@@ -4507,7 +4120,7 @@ function buildRoom(){
     xform(planeGeo(D*2.4, H*2.0, 1, 1, 0.94), ROOM.x1+0.55, cy*1.15, cz, 0, -Math.PI*0.5, 0),
     makeStdMaterial('CLAY', {
       map: TEX.clay, rough: 0.96,
-      tint: new THREE.Vector3(0.660, 0.640, 0.604), uvx:0.20, uvy:0.20, aoStrength: 0.30
+      tint: new THREE.Vector3(0.560, 0.590, 0.590), uvx:0.20, uvy:0.20, aoStrength: 0.30, extraB: 1.0
     }));
   sideW.name='backdropSide'; sideW.userData.depthMaterial = staticDepthMaterial(false);
   sideW.userData.noShadow = true;
@@ -4516,9 +4129,9 @@ function buildRoom(){
   // the pedestal: one neutral slab, wide and low, so the pot and shadow carry it
   const ped = new THREE.Mesh(
     xform(boxGeo(PED.w*2.0, POT_Y, PED.d*2.0, 5.0, 0.9), PED.x, POT_Y*0.5, PED.z),
-    makeStdMaterial('CLAY', {
-      map: TEX.clay, rough: 0.60,
-      tint: new THREE.Vector3(0.505, 0.492, 0.462), uvx:1.3, uvy:1.3, aoStrength: 0.55
+    makeStdMaterial('WOOD', {          // one dark, oiled board: quiet, but it takes a reflection
+      map: TEX.wood, rough: 0.34,
+      tint: new THREE.Vector3(0.150, 0.112, 0.086), uvx:0.35, uvy:1.0, bump:0.35, aoStrength: 0.55
     }));
   ped.name='pedestal'; ped.userData.depthMaterial = staticDepthMaterial(false);
   G.add(ped);
@@ -4875,13 +4488,17 @@ function buildPetalPool(){
   /* one fallen needle: a thin curved blade with a tapered end. At the size it
      lands it reads as a pine needle, matching the sprays still on the tree. */
   const pos=[],nrm=[],uv=[],idx=[];
-  const L = 0.0125, W = 0.00060;
-  {
-    pos.push(-W, 0, 0,          W, 0, 0,
-             -W*0.22, L, -0.0012,  W*0.16, L*0.94, -0.0016);
-    nrm.push(0,1,0, 0,1,0, 0,1,0, 0,1,0);
-    uv.push(0,0, 1,0, 0.5,1, 0.5,0.95);
-    idx.push(0,2,1, 1,2,3);
+  // built lying along Z: a landed one only gets a small tilt and a heading
+  const L = 0.0190, W = 0.00036;
+  for (const a of [-0.10, 0.13]){
+    const b=pos.length/3, sx=Math.sin(a), cz=Math.cos(a);
+    for (const [t,w] of [[0,0.7],[0.5,1.0],[0.88,0.6]]) for (const q of [-1,1]){
+      const z=(t-0.5)*L, bow=t*t*0.0016*Math.sign(a);
+      pos.push(sx*t*L + bow + q*w*W*cz, 0.0003 + Math.sin(t*Math.PI)*0.0006, z*cz - q*w*W*sx);
+      nrm.push(q*0.6,0.8,0); uv.push(q*0.5+0.5,t);
+    }
+    pos.push(sx*L + 0.0016*Math.sign(a), 0.0003, 0.5*L*cz); nrm.push(0,1,0); uv.push(0.5,1);
+    idx.push(b,b+2,b+1, b+1,b+2,b+3, b+2,b+4,b+3, b+3,b+4,b+5, b+4,b+6,b+5);
   }
 
   const N = CFG.petalPool;
@@ -4992,11 +4609,11 @@ function seedFallenPetals(P, sceneTime){
       const r = R();
       if (r < 0.46){                       // on the soil
         const th=R.range(0,TAU), rr=Math.sqrt(R());
-        const se=[0,0]; superEllipse(th,4.4,se);
+        const se=[0,0]; superEllipse(th,2.0,se);
         x = POT_CENTER.x + se[0]*POT.A*0.90*rr;
         z = POT_CENTER.z + se[1]*POT.B*0.90*rr;
       } else if (r < 0.60){                // the pot rim
-        const th=R.range(0,TAU); const se=[0,0]; superEllipse(th,4.4,se);
+        const th=R.range(0,TAU); const se=[0,0]; superEllipse(th,2.0,se);
         x = POT_CENTER.x + se[0]*POT.A*0.978;
         z = POT_CENTER.z + se[1]*POT.B*0.978;
       } else if (r < 0.80){                // the stand
@@ -5581,17 +5198,26 @@ function createPost(renderer){
    You cannot walk through the wall.
    ========================================================================= */
 
+/* the front of the tree. every bonsai has exactly one, and this is where the
+   piece opens and where it comes back to. a tall window has to stand further
+   off to keep both sides of the canopy. */
+const HERO = { az:0.10, el:0.085, r:2.18, x:0.132, y:0.508, z:-0.345, fnum:5.6 };
+function heroR(aspect){
+  const half = SENSOR_H*0.5/RIG.focal;
+  return clamp(Math.max(HERO.r, 0.66/(2.0*half*Math.max(aspect, 0.2))), RIG.R[0], RIG.R[1]);
+}
+
 const RIG = {
-  target:   new THREE.Vector3(0.150, 0.520, -0.372),
-  targetTo: new THREE.Vector3(0.150, 0.520, -0.372),
-  az: 0.600, azTo: 0.600,
-  el: 0.100, elTo: 0.100,
-  r:  3.30, rTo: 3.30,
+  target:   new THREE.Vector3(HERO.x, HERO.y, HERO.z),
+  targetTo: new THREE.Vector3(HERO.x, HERO.y, HERO.z),
+  az: HERO.az, azTo: HERO.az,
+  el: HERO.el, elTo: HERO.el,
+  r:  HERO.r, rTo: HERO.r,
   AZ: [-1.16, 1.16],
   EL: [-0.20, 0.66],
-  R:  [0.40, 3.90],
-  focus: 3.30, focusTo: 3.30, focusManual: false,
-  fnum: 5.0, fnumTo: 5.0,
+  R:  [0.40, 4.90],
+  focus: HERO.r, focusTo: HERO.r, focusManual: false,
+  fnum: HERO.fnum, fnumTo: HERO.fnum,
   focal: 82.0,
   drift: 0, idle: 0, driftPhase: 0,
   rack: null,
@@ -5603,6 +5229,7 @@ const RIG = {
    second of the session stretched. */
 function rigInit(camera){
   rigApply(camera, 0);
+  if (!IS_NODE) RIG.r = RIG.rTo = RIG.focus = RIG.focusTo = heroR(window.innerWidth/Math.max(1, window.innerHeight));
 }
 
 function rigPadSpheres(treeMatrix){
@@ -5740,7 +5367,7 @@ function rigUpdate(camera, dt, allowDrift){
   camera.position.set(
     clamp(px+hx, ROOM.x0+0.10, ROOM.x1+0.90),
     clamp(py+hy, 0.150, ROOM.y1-0.22),
-    clamp(pz+hz, ALCOVE.z1+0.055, ROOM.z1+1.80)
+    clamp(pz+hz, ALCOVE.z1+0.055, ROOM.z1+2.80)
   );
   const lookAt = RIG.target.clone();
   lookAt.x += (fbm3(t*0.19, 7.7, 4.2, 2)-0.5)*0.0026;
@@ -5810,6 +5437,7 @@ function seqPad(i, fb){
 }
 
 function seqBuild(){
+  const home = heroR(APP.cssW/APP.cssH);
   const p3 = seqPad(3, [0.05, 0.55, -0.34]);
   const p6 = seqPad(6, [0.14, 0.63, -0.30]);
   const p1 = seqPad(1, [0.02, 0.60, -0.33]);
@@ -5820,18 +5448,18 @@ function seqBuild(){
     /* 1. the whole tree, settling into the framing the piece keeps when you
           take over. */
     { dur:13.0, ease:'smooth',
-      from:{ az:0.40, el:0.300, r:2.00, tx:0.140, ty:0.620, tz:-0.372, focus:2.10, fnum:8.0 },
-      to:  { az:0.65, el:0.120, r:2.00, tx:0.150, ty:0.508, tz:-0.372, focus:2.00, fnum:5.6 },
+      from:{ az:-0.22, el:0.300, r:2.50, tx:HERO.x, ty:0.560, tz:HERO.z, focus:2.50, fnum:8.0 },
+      to:  { az:HERO.az, el:HERO.el, r:home, tx:HERO.x, ty:HERO.y, tz:HERO.z, focus:home, fnum:HERO.fnum },
       enter(){ APP.setPreset(0); } },                       // 朝
 
     /* 2. around the trunk. the moyogi movement, read as a line, from the
           other side. */
     { dur:12.0, ease:'smooth',
-      to:{ az:-0.34, el:0.140, r:1.28, tx:0.115, ty:0.470, tz:-0.352, focus:1.28, fnum:4.5 } },
+      to:{ az:-0.34, el:0.080, r:1.20, tx:0.160, ty:0.450, tz:-0.345, focus:1.20, fnum:4.5 } },
 
     /* 3. down into the nebari, where the roots break the soil. */
     { dur:13.5, ease:'smooth',
-      to:{ az:0.34, el:0.030, r:0.58, tx:0.105, ty:0.336, tz:-0.345, focus:0.58, fnum:3.2 },
+      to:{ az:0.34, el:0.120, r:0.70, tx:0.165, ty:0.372, tz:-0.335, focus:0.66, fnum:4.0 },
       enter(){ APP.setPreset(1); } },                       // 昼
 
     /* 4. macro. one pad, wide open, and the petal fall opened up so something
@@ -5869,7 +5497,7 @@ function seqBuild(){
     /* 8. morning again, and land exactly on the pose the manual default uses
           so handing over is invisible. */
     { dur:13.0, ease:'smooth',
-      to:{ az:0.65, el:0.120, r:2.00, tx:0.150, ty:0.508, tz:-0.372, focus:2.00, fnum:5.0 },
+      to:{ az:HERO.az, el:HERO.el, r:home, tx:HERO.x, ty:HERO.y, tz:HERO.z, focus:home, fnum:HERO.fnum },
       enter(){ APP.setPreset(1); } }
   ];
 }
@@ -6711,10 +6339,10 @@ APP.setDof = function(on){
 };
 APP.resetView = function(){
   seqInterrupt();
-  RIG.azTo = 0.600; RIG.elTo = 0.100; RIG.rTo = 3.30;
-  RIG.targetTo.set(0.150, 0.520, -0.372);
-  RIG.focusTo = 3.30; RIG.focusManual = false; RIG.rack = null; RIG.idle = 0;
-  RIG.fnumTo = 5.0;
+  RIG.azTo = HERO.az; RIG.elTo = HERO.el; RIG.rTo = heroR(APP.cssW/APP.cssH);
+  RIG.targetTo.set(HERO.x, HERO.y, HERO.z);
+  RIG.focusTo = RIG.rTo; RIG.focusManual = false; RIG.rack = null; RIG.idle = 0;
+  RIG.fnumTo = HERO.fnum;
 };
 APP.sweepPetals = function(){
   const P = APP.petals;
@@ -6947,7 +6575,7 @@ function assemble(canvas, renderer){
   steps.push(()=>{
     const g = buildWoodGeometry();
     const grp = new THREE.Group();
-    grp.position.set(SHOKU.x + TREE_OFF_X, TREE_BASE_Y + 0.0055, SHOKU.z + TREE_OFF_Z);
+    grp.position.set(SHOKU.x + TREE_OFF_X, POT_Y + POT.FOOT + soilHeight(TREE_OFF_X, TREE_OFF_Z), SHOKU.z + TREE_OFF_Z);
     grp.rotation.y = TREE_ROT_Y;
     grp.updateMatrixWorld(true);
     const wood = new THREE.Mesh(g, makeWoodMaterial());
@@ -6980,7 +6608,6 @@ function assemble(canvas, renderer){
   });
   steps.push(()=>{
     APP.potGroup.add(buildMossTufts());
-    APP.potGroup.add(buildTieWire());
     APP.potGroup.add(buildStones());
     APP.potGroup.updateMatrixWorld(true);
   });
