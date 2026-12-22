@@ -1288,18 +1288,18 @@ const PATCH_N = 3;                       // 3x3 patches per surface
 const PRESETS = [
   { id:'asa',    kanji:'朝', romaji:'asa',
     L:  8.4, tint:[0.72,0.83,1.00], grad: 0.40, warmFoot:0.08,
-    practical:0.0, evBias:-0.38, uiDark:true },
+    practical:0.0, evBias:-0.32, sun:[3.4,3.0,2.35], air:0.9, uiDark:true },
   { id:'hiru',   kanji:'昼', romaji:'hiru',
     L: 20.0, tint:[0.93,0.955,1.00], grad: 0.22, warmFoot:0.06,
-    practical:0.0, evBias: 0.18, uiDark:true },
+    practical:0.0, evBias: 0.26, sun:[6.2,5.1,3.5], air:1.0, uiDark:true },
   { id:'yugure', kanji:'夕', romaji:'yugure',
     L:  6.6, tint:[1.00,0.665,0.395], grad: 0.62, warmFoot:0.52,
-    practical:0.22, evBias:-0.66, uiDark:true },
+    practical:0.22, evBias:-0.80, sun:[8.5,5.8,3.6], air:1.5, uiDark:true },
   // the exposure solve will happily drag night back up to daylight. the EV
   // bias is the one place a picture is allowed to disagree with the meter.
   { id:'yoru',   kanji:'夜', romaji:'yoru',
     L:  0.40, tint:[0.40,0.58,1.00], grad: 0.16, warmFoot:0.0,
-    practical:1.0, evBias:-1.85, uiDark:true }
+    practical:1.0, evBias:-1.75, sun:[4.2,4.8,5.6], air:1.0, uiDark:true }
 ];
 const PRACTICAL_POS = new THREE.Vector3(-0.62, 0.44, 0.46);
 const PRACTICAL_COL = [1.00, 0.545, 0.215];
@@ -1680,6 +1680,11 @@ uniform float uShadowExtent;
 uniform float uLightWidth;
 uniform float uLightDist;
 uniform float uMaxPenUV;
+uniform vec3  uSunDir;
+uniform vec3  uSunRad;
+uniform sampler2D uSunMap;
+uniform mat4  uSunMat;
+uniform vec3  uSunK;       // texel, bias, blur in texels
 uniform vec3  uPracPos;
 uniform vec3  uPracCol;
 uniform float uPracPower;
@@ -1691,6 +1696,10 @@ GL.COMMON = `
 const float PI_       = 3.141592653589793;
 const float RECIP_PI  = 0.3183098861837907;
 const float GOLD_ANG  = 2.3999632297286533;
+
+/* half floats resolve 2 mm at two metres, which is coarser than a needle. every
+   surface stores its distance RELATIVE to the subject, where they resolve 0.1. */
+uniform float uZRef;
 
 float hash11_(float p){ p = fract(p*0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash12_(vec2 p){ vec3 p3 = fract(vec3(p.xyx)*0.1031); p3 += dot(p3, p3.yzx+33.33); return fract((p3.x+p3.y)*p3.z); }
@@ -1855,6 +1864,21 @@ float shadowPCSS_(vec3 P, float NoL){
   }
   return s / float(SHADOW_TAPS);
 }
+/* the sun is small and far, so its shadows stay crisp: this is where the
+   dapple under the canopy comes from. a plain rotated disc is enough. */
+float shadowSun_(vec3 P, float NoL){
+  vec3 q = (uSunMat * vec4(P, 1.0)).xyz;
+  if (q.x < 0.002 || q.x > 0.998 || q.y < 0.002 || q.y > 0.998 || q.z > 0.999) return 1.0;
+  float rec = q.z - uSunK.y * (1.0 + 1.6*(1.0 - NoL));
+  float rot = ign_(gl_FragCoord.xy + 17.0) * 6.283185307;
+  float s = 0.0;
+  for (int i = 0; i < 10; i++){
+    float fi = float(i) + 0.5;
+    float th = fi * GOLD_ANG + rot;
+    s += step(rec, unpackD_(texture2D(uSunMap, q.xy + vec2(cos(th), sin(th)) * sqrt(fi*0.1) * uSunK.z * uSunK.x)));
+  }
+  return s * 0.1;
+}
 vec4 packD_(float v){
   v = clamp(v, 0.0, 0.9999999);
   vec4 enc = fract(vec4(1.0, 255.0, 65025.0, 16581375.0) * v);
@@ -1922,21 +1946,23 @@ vec3 shadeSurface(vec3 P, vec3 N, vec3 V, vec3 albedo, float rough, float metal,
     outc += dalb * transTint * Eb * RECIP_PI * trans * (0.30 + 1.15 * phase) * mix(1.0, sh, 0.40);
   }
 
-#ifdef RIM
-  // the kicker: a second, narrow window high behind the tree on the far side
-  // from the shoji. it only exists for the tree, and it is what lifts the
-  // canopy off the wall.
+  /* the sun: low behind the tree on the far side from the shoji. it rims the
+     wood, burns through the needles, and lays the canopy's shadow on the pot
+     and the board. everything lit shares it, and it has its own shadow map. */
   {
-    vec3 L = vec3(0.560, 0.620, -0.550);
-    vec3 E = uKeyRad * vec3(1.0,0.90,0.70) * 1.25 * ao;
+    vec3 L = uSunDir;
     float nl = dot(N, L);
-    outc += dalb * RECIP_PI * E * max(nl, 0.0);
-    outc += dalb * transTint * RECIP_PI * E * trans * max(0.25 - nl*0.75, 0.0);
-    vec3 H = normalize(V + L);
-    outc += dGGX_(max(dot(N,H),0.0), max(rough*rough,0.02)) * vSmith_(NoV, max(nl,1e-3), max(rough*rough,0.02))
-          * fSchlick_(f0, max(dot(V,H),0.0)) * E * max(nl,0.0) * SHEEN;
+    float through = trans * max(0.30 - nl*0.70, 0.0);
+    if (nl > 0.0 || through > 0.0){
+      vec3 E = uSunRad * shadowSun_(P, max(nl, 0.0)) * sqrt(ao);
+      outc += dalb * RECIP_PI * E * max(nl, 0.0) * mix(0.6, 1.0, cavity);
+      outc += dalb * transTint * RECIP_PI * E * through * (0.7 + 1.1*pow(max(dot(-V, L), 0.0), 3.0));
+      float a = max(rough*rough, 0.02);
+      vec3 H = normalize(V + L);
+      outc += dGGX_(max(dot(N,H),0.0), a) * vSmith_(NoV, max(nl,1e-3), a)
+            * fSchlick_(f0, max(dot(V,H),0.0)) * E * max(nl,0.0) * SHEEN * cavity;
+    }
   }
-#endif
 
   if (uPracPower > 0.0){
     vec3 pv = uPracPos - P;
@@ -1954,6 +1980,10 @@ vec3 shadeSurface(vec3 P, vec3 N, vec3 V, vec3 albedo, float rough, float metal,
     outc += dGGX_(max(dot(N, ph), 0.0), max(rough*rough, 4e-3)) * vSmith_(NoV, max(pn,1e-3), max(rough*rough,4e-3))
           * fSchlick_(f0, max(dot(V, ph), 0.0)) * pE * pn;
   }
+  // a sliver triangle can hand over a broken normal. nothing matte out-shines
+  // white card in full sun, so cap there and drop anything that is not a number
+  if (!(outc.r >= 0.0 && outc.g >= 0.0 && outc.b >= 0.0)) outc = vec3(0.0);
+  outc = min(outc, (uSunRad + uKeyRad)*0.34 + uPracCol*uPracPower*8.0);
   return outc;
 }
 `;
@@ -2010,10 +2040,16 @@ const LU = {
   uLightWidth:    { value: 1.55 },
   uLightDist:     { value: 1.30 },
   uMaxPenUV:      { value: 0.030 },
+  uSunDir:        { value: new THREE.Vector3(0.66, 0.60, -0.45).normalize() },
+  uSunRad:        { value: new THREE.Vector3(0,0,0) },
+  uSunMap:        { value: null },
+  uSunMat:        { value: new THREE.Matrix4() },
+  uSunK:          { value: new THREE.Vector3(1/2048, 0.0009, 2.2) },
   uPracPos:       { value: PRACTICAL_POS.clone() },
   uPracCol:       { value: new THREE.Vector3(1,0.63,0.30) },
   uPracPower:     { value: 0.0 },
   uFrameSeed:     { value: 0.0 },
+  uZRef:          { value: 0.0 },
   uTime:          { value: 0.0 },
   uBreath:        { value: 0.0032 }
 };
@@ -2345,7 +2381,7 @@ function buildTree(seed){
   /* A pad is a family of overlapping domes, not one ellipsoid. The upper
      surface is the maximum of all of them, so it billows; the underside is
      left flat and open, and that is where the branch work shows. */
-  const SPACING = MOBILE ? 0.0100 : 0.0083;
+  const SPACING = MOBILE ? 0.0100 : 0.0078;
   let tips = 0;
   function cloud(spec, parent, k0){
     const [cx,cy,cz,rx,rz,ry]=spec;
@@ -2430,7 +2466,12 @@ function buildTree(seed){
     }
   }
 
-  /* ---------- 5. NORMALISE THE COMPLIANCE WEIGHT --------------------------- */
+  /* ---------- 5. SHADE ----------------------------------------------------- */
+  /* how much sky each shoot can see past the OTHER clouds. a branch under
+     another is darker, and that layering is most of what depth is. */
+  for (const f of TREE.flowers) f.ao *= 0.50 + 0.50*skyVisibility(f.pos);
+
+  /* ---------- 6. NORMALISE THE COMPLIANCE WEIGHT --------------------------- */
   let cMax = 1e-6;
   for (const st of TREE.strands) cMax = Math.max(cMax, st.cEnd);
   TREE.cMax = cMax; _cRef = cMax;
@@ -2438,6 +2479,27 @@ function buildTree(seed){
   TREE.stats = { strands: TREE.strands.length, tips, pads: TREE.pads.length,
     flowerSites: TREE.flowers.length, leafSites: 0, cMax };
   return TREE;
+}
+
+const SKY_DIRS = [];
+for (let i=0;i<28;i++){ const y=0.12+0.86*(i+0.5)/28, r=Math.sqrt(1-y*y), a=i*2.39996; SKY_DIRS.push([Math.cos(a)*r,y,Math.sin(a)*r]); }
+function skyVisibility(p){
+  let open=0, tot=0;
+  const near=[];
+  for (const q of TREE.pads){
+    const x=(p.x-q.c.x)/q.ex, y=(p.y-q.c.y)/(q.ey*1.1), z=(p.z-q.c.z)/q.ez, c=x*x+y*y+z*z;
+    if (c > 1.45 && p.y < q.c.y+q.ey) near.push([x,y,z,c-0.92,q]);     // never by the cloud it is in
+  }
+  for (const d of SKY_DIRS){
+    tot += d[1]; let v=1;
+    for (const n of near){
+      const q=n[4], dx=d[0]/q.ex, dy=d[1]/(q.ey*1.1), dz=d[2]/q.ez;
+      const A=dx*dx+dy*dy+dz*dz, B=n[0]*dx+n[1]*dy+n[2]*dz;
+      if (B<0 && B*B-A*n[3]>0){ v=0.12; break; }
+    }
+    open += d[1]*v;
+  }
+  return open/tot;
 }
 
 /* Compliance -> sway weight. Monotone, continuous across every joint by
@@ -2571,7 +2633,8 @@ function buildWoodGeometry(){
         const tt = Math.max(0, (src - (st.uOff||0))/(n0-1-(st.uOff||0)));
         lobeAmp = 0.34 * Math.exp(-tt*11.0);
       }
-      const crotchAO = 1.0 - grid.query(cx,cy,cz)*0.62;
+      const sky = st.order <= 3 ? skyVisibility(c) : 0.7;
+      const crotchAO = (1.0 - grid.query(cx,cy,cz)*0.62) * (0.45 + 0.55*sky);
 
       // scar mask in (t, azimuth)
       for (let j=0;j<=radial;j++){
@@ -2713,7 +2776,7 @@ void main(){
   vInfo  = aInfo;
   vRadius = aRadius;
   vec4 mv = viewMatrix * vec4(wp, 1.0);
-  vDist  = -mv.z;
+  vDist  = -mv.z - uZRef;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -2800,6 +2863,17 @@ void main(){
   bp += vec2(texture2D(uBarkDat, uvF-vec2(tsz.x,0.0)).r - texture2D(uBarkDat, uvF+vec2(tsz.x,0.0)).r,
              texture2D(uBarkDat, uvF-vec2(0.0,tsz.y)).r - texture2D(uBarkDat, uvF+vec2(0.0,tsz.y)).r) * 1.5 * big;
   alb *= mix(1.0, 0.50 + 0.85*fh, big*0.8);
+  // third reading: the paper-thin flakes, only there when you lean in
+  vec2 uvM = uvT*vec2(13.0,9.0) + vec2(0.13,0.71);
+  float close = smoothstep(1.5, 0.5, vDist + uZRef) * (1.0-twig);
+  float mh = texture2D(uBarkDat, uvM).r;
+  bp += vec2(texture2D(uBarkDat, uvM-vec2(tsz.x,0.0)).r - texture2D(uBarkDat, uvM+vec2(tsz.x,0.0)).r,
+             texture2D(uBarkDat, uvM-vec2(0.0,tsz.y)).r - texture2D(uBarkDat, uvM+vec2(0.0,tsz.y)).r) * 1.1 * close;
+  alb *= mix(1.0, 0.66 + 0.60*mh, close*0.8);
+  // crustose lichen: grey-green rosettes on the plate faces, never in a furrow
+  float lz = texture2D(uBarkDat, uvT*vec2(1.0,0.5)+vec2(0.21,0.43)).a;
+  float lc = smoothstep(0.30,0.52,lz) * smoothstep(0.42,0.62,dat.r) * smoothstep(0.35,0.60,fh) * (1.0-twig);
+  alb = mix(alb, vec3(0.255,0.285,0.200)*(0.7+0.5*mh), lc*0.55);
   vec3 nT = normalize(vec3(bp, 1.0));
   N = normalize(TBN * nT);
 
@@ -2832,7 +2906,7 @@ void main(){
 
   // moss lives in the crotches and the fissures, never on the exposed ridges
   float crotch = vInfo.y;
-  float moss = smoothstep(0.62, 0.05, crotch) * dat.a * (1.0 - twig*0.75);
+  float moss = smoothstep(0.42, 0.05, crotch) * dat.a * (1.0 - twig*0.75);
   moss *= smoothstep(0.10, 0.55, 1.0 - dat.r) * (1.0 - dead);
   alb = mix(alb, uMossCol * (0.60 + 0.75*dat.a), clamp(moss*1.25, 0.0, 0.92));
   rough = mix(rough, 0.94, moss);
@@ -2873,7 +2947,7 @@ function makeWoodMaterial(){
       uMossCol:  { value: new THREE.Vector3(0.052, 0.098, 0.034) },
       uPomDepth: { value: CFG.pom ? 0.0011 : 0.0 }   // metres of bark relief
     }),
-    defines: litDefines(Object.assign({ BARK_W_: BARK_W.toFixed(1), RIM: '1' }, CFG.pom ? { USE_POM: '1' } : {})),
+    defines: litDefines(Object.assign({ BARK_W_: BARK_W.toFixed(1) }, CFG.pom ? { USE_POM: '1' } : {})),
     vertexShader: WOOD_VERT,
     fragmentShader: WOOD_FRAG,
     side: THREE.FrontSide,
@@ -2905,12 +2979,12 @@ function makeWoodDepthMaterial(){
    ones stand nearly upright, the outer ones splay and curve back toward the
    light, and a pale resinous bud sits in the middle. About 25:1 length to
    width — shorter than that and a tuft reads as a plastic star. */
-const NEEDLE_L = 0.0205, NEEDLE_W = MOBILE ? 0.00050 : 0.00034;
+const NEEDLE_L = 0.0205, NEEDLE_W = MOBILE ? 0.00050 : 0.00029;
 function buildFlowerGeometry(){
   const pos=[], nrm=[], uv=[], idx=[];
   const push = (p, n, u, v) => { pos.push(p.x,p.y,p.z); nrm.push(n.x,n.y,n.z); uv.push(u,v); };
   const R = makeRand(31415), V=(x,y,z)=>new THREE.Vector3(x,y,z);
-  const PAIRS = MOBILE ? 20 : 40;
+  const PAIRS = MOBILE ? 20 : 54;
   for (let k=0;k<PAIRS;k++){
     const f = (k+0.5)/PAIRS;                       // 0 outermost, 1 at the bud
     const az = k*2.39996 + R.range(-0.25,0.25);
@@ -2955,6 +3029,9 @@ function buildFlowerGeometry(){
   g.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uv),2));
   g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx),1));
   g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.010, 0), 0.026);
+  // shadows get by on every other pair. nobody counts them on the ground.
+  const lite=[]; for (let i=0;i<idx.length;i+=30) if ((i/30)%2===0) for (let k=i;k<Math.min(i+30,idx.length);k++) lite.push(idx[k]);
+  g.userData.shadowIndex = new THREE.BufferAttribute(new Uint16Array(lite),1);
   g.userData.tris = idx.length/3;
   g.userData.verts = pos.length/3;
   return g;
@@ -2984,6 +3061,8 @@ void flowerVertex(out vec3 wp, out vec3 wn, out float rt, out float part, out ve
   lp *= s;
   lp.y -= fl.y*0.10*length(lp.xz);
   part = step(1.5, uv.x);
+  // candles: on the strongest shoots, up in the light, the bud has already run
+  if (part > 0.5) lp.y += max(lp.y-0.003, 0.0) * 1.3 * smoothstep(0.35, 0.95, fl.x) * smoothstep(0.62, 0.85, fl.z);
 
   // per-instance uniform scale + orientation live in instanceMatrix
   vec4 ip = instanceMatrix * vec4(lp, 1.0);
@@ -3018,7 +3097,7 @@ void main(){
   flowerVertex(wp, wn, rt, part, fl);
   vWorld = wp; vNrm = wn; vUv = uv; vRT = rt; vPart = part; vFlower = fl;
   vec4 mv = viewMatrix * vec4(wp, 1.0);
-  vDist = -mv.z;
+  vDist = -mv.z - uZRef;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -3049,11 +3128,15 @@ void main(){
   vec3 alb = mix(uNeedleBase, uNeedleTip, smoothstep(0.05, 0.85, t));
   float fresh = smoothstep(0.62, 1.0, occ) * (0.35 + 0.65*vFlower.x);
   alb = mix(alb, uNeedleYoung, fresh*0.62*smoothstep(0.1,0.7,t));
-  alb *= 0.82 + 0.36*vFlower.w;
+  alb *= 0.80 + 0.40*vFlower.w;
+  // each blade: a dark keel, two pale lines of stomata, a horny yellow point
+  float ax = abs(vUv.x - 0.5)*2.0;
+  alb *= 0.84 + 0.42*smoothstep(0.15,0.45,ax)*smoothstep(0.95,0.60,ax);
+  alb = mix(alb, vec3(0.16,0.13,0.04), smoothstep(0.955, 1.0, t)*0.6);
   float inner = mix(0.34, 1.0, smoothstep(0.0, 0.62, t));    // the heart of a tuft is dark
   float ao = occ * inner;
   float trans = 0.62;
-  if (vPart > 0.5){ alb = mix(vec3(0.20,0.105,0.055), vec3(0.52,0.42,0.30), t); trans = 0.0; ao = occ; }
+  if (vPart > 0.5){ alb = mix(vec3(0.20,0.105,0.055), vec3(0.30,0.28,0.13), t); trans = 0.0; ao = occ; }
   float rough = 0.58;
 
   vec3 col = shadeSurface(vWorld, N, V, alb, rough, 0.0, ao, 1.0, trans, vec3(1.10,1.25,0.40), 0.42, 1.0);
@@ -3135,12 +3218,12 @@ function buildBlossoms(){
 
   const uni = litUniforms({
     uNeedleBase: { value: new THREE.Vector3(0.008, 0.020, 0.008) },
-    uNeedleTip:  { value: new THREE.Vector3(0.030, 0.068, 0.019) },
+    uNeedleTip:  { value: new THREE.Vector3(0.034, 0.078, 0.021) },
     uNeedleYoung:{ value: new THREE.Vector3(0.105, 0.145, 0.022) }
   });
   mesh.material = new THREE.ShaderMaterial({
     uniforms: uni,
-    defines: litDefines({ RIM: '1', SHEEN: '0.22' }),
+    defines: litDefines({ SHEEN: '0.22' }),
     vertexShader: FLOWER_VERT,
     fragmentShader: FLOWER_FRAG,
     side: THREE.DoubleSide,
@@ -3228,7 +3311,7 @@ void main(){
   wp += wn * (breathPulse(wp) * aFW * uv.y * 0.0016);
   vWorld = wp; vNrm = wn; vUv = uv;
   vec4 mv = viewMatrix * vec4(wp,1.0);
-  vDist = -mv.z;
+  vDist = -mv.z - uZRef;
   gl_Position = projectionMatrix * mv;
 }`;
   const frag = GL.LIT_PARS + `
@@ -3317,7 +3400,7 @@ void main(){
   vUv = uv;
   vExtra = aExtra;
   vec4 mv = viewMatrix * vec4(wp, 1.0);
-  vDist = -mv.z;
+  vDist = -mv.z - uZRef;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -3402,7 +3485,7 @@ void main(){
   alb = srgb2lin_(cl.rgb) * uTint;
   // backdrop only: painted lighter behind the canopy, falling away to the corners
   vec2 hd = (vWorld.xy - vec2(0.02, 0.62)) / vec2(0.80, 0.62);
-  alb *= mix(1.0, 0.16 + 1.00*exp(-dot(hd,hd)), uParams2.w);
+  alb *= mix(1.0, 0.035 + 0.40*exp(-dot(hd,hd)*1.25), uParams2.w);
   cav = mix(1.0, cl.a, 0.8);
   N = bumpFromMap(uMap, uvc, vec2(1.0/384.0), 1.6, N, vWorld, 3);
 #elif defined(MODE_TATAMI)
@@ -3510,6 +3593,7 @@ function makeStdMaterial(mode, o){
   const defs = litDefines();
   defs['MODE_' + mode] = '1';
   if (o.instanced) defs.INSTANCED = '1';
+  if (o.sheen !== undefined) defs.SHEEN = o.sheen.toFixed(3);
   if (o.twoSided)  defs.TWO_SIDED = '1';
   if (o.emissive)  defs.EMISSIVE = '1';
   const m = new THREE.ShaderMaterial({
@@ -3919,6 +4003,81 @@ function buildMossTufts(){
   return mesh;
 }
 
+/* sporophytes: hair-thin red stalks with a nodding capsule, in drifts. this is
+   how you can tell moss that has been there for years from moss laid today. */
+function buildCapsules(){
+  const pos=[],nrm=[],uv=[],idx=[];
+  const tube=(rows)=>{ const S=5,b=pos.length/3;
+    rows.forEach(([x,y,r],i)=>{ for(let j=0;j<S;j++){ const a=j/S*TAU;
+      pos.push(x+Math.cos(a)*r,y,Math.sin(a)*r); nrm.push(Math.cos(a),0.2,Math.sin(a)); uv.push(j/S,i/rows.length); } });
+    for(let i=0;i<rows.length-1;i++) for(let j=0;j<S;j++){ const k=(j+1)%S;
+      idx.push(b+i*S+j,b+(i+1)*S+j,b+i*S+k, b+i*S+k,b+(i+1)*S+j,b+(i+1)*S+k); } };
+  tube([[0,0,0.00010],[0.0002,0.0042,0.00009],[0.0008,0.0066,0.00009],
+        [0.0009,0.0067,0.00030],[0.0014,0.0074,0.00036],[0.0019,0.0079,0.00006]]);
+  const g=new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos),3));
+  g.setAttribute('normal',   new THREE.BufferAttribute(new Float32Array(nrm),3));
+  g.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uv),2));
+  g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx),1));
+  const R=makeRand(2207), N=MOBILE?260:900, mesh=new THREE.InstancedMesh(g,null,N), ext=new Float32Array(N*4);
+  const m=new THREE.Matrix4(),q=new THREE.Quaternion(),e=new THREE.Euler(),v=new THREE.Vector3(),sc=new THREE.Vector3();
+  let n=0;
+  for (let k=0;k<N*40 && n<N;k++){
+    const th=R.range(0,TAU), rr=Math.sqrt(R())*0.90, x=Math.cos(th)*POT.A*rr, z=Math.sin(th)*POT.B*rr;
+    if (fbm3(x*34+2,8.1,z*34+6,3) < 0.56 || Math.hypot(x-TREE_OFF_X,z-TREE_OFF_Z)<0.055) continue;
+    v.set(x,soilHeight(x,z)+0.0004,z); e.set(R.gauss()*0.13,R.range(0,TAU),R.gauss()*0.13); q.setFromEuler(e);
+    sc.setScalar(R.range(0.65,1.10)); m.compose(v,q,sc); mesh.setMatrixAt(n,m);
+    const t=R(); ext.set([lerp(0.20,0.33,t),lerp(0.060,0.150,t),lerp(0.022,0.040,t),R()],n*4); n++;
+  }
+  mesh.count=n; mesh.frustumCulled=false;
+  g.setAttribute('aExtra', new THREE.InstancedBufferAttribute(ext,4));
+  mesh.material=makeStdMaterial('GRANULE',{rough:0.55,instanced:true,twoSided:true});
+  mesh.userData.depthMaterial=staticDepthMaterial(true);
+  mesh.name='capsules';
+  return mesh;
+}
+
+/* two cones that came down and were left where they fell */
+function buildCones(){
+  const pos=[],nrm=[],ex=[],uv=[],idx=[];
+  const R=makeRand(611), V=(x,y,z)=>new THREE.Vector3(x,y,z);
+  const cone=(cx,cz,L,yaw,lean)=>{
+    const m=new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(lean,yaw,0,'YXZ'));
+    m.setPosition(cx, soilHeight(cx,cz)+L*0.34, cz);
+    const nm=new THREE.Matrix3().getNormalMatrix(m), NS=78;
+    for (let k=0;k<NS;k++){
+      const f=k/(NS-1), a=k*2.39996, y=(f-0.5)*L;
+      const r=L*0.33*Math.pow(Math.sin(Math.PI*(0.10+0.86*Math.pow(f,0.80))),0.75);   // ovoid
+      const out=V(Math.cos(a),0,Math.sin(a)), tan=V(-out.z,0,out.x);
+      const open=lerp(0.95,0.25,f), d=out.clone().multiplyScalar(Math.sin(open)).add(V(0,Math.cos(open),0)).normalize();
+      const n=V().crossVectors(tan,d).normalize(); if (n.dot(out)<0) n.negate();
+      const w=r*0.40+L*0.012, l=r*0.62+L*0.03, root=out.clone().multiplyScalar(r*0.45).add(V(0,y,0));
+      const rows=[[0,0.45,0],[0.62,1,0],[0.90,0.80,0.10],[1.0,0.30,0.16]], b=pos.length/3;
+      rows.forEach(([t,ww,up],i)=>{ for (const q of [-1,0,1]){
+        const p=root.clone().addScaledVector(d,l*t).addScaledVector(tan,q*w*ww).addScaledVector(n,l*(up+(q?0:0.10)));
+        const nn=n.clone().addScaledVector(tan,q*0.5).applyMatrix3(nm).normalize(); p.applyMatrix4(m);
+        pos.push(p.x,p.y,p.z); nrm.push(nn.x,nn.y,nn.z); uv.push(q,t);
+        const c=i===0?0.22:(i===1?0.62:1.0), j=R.range(0.85,1.15)*c;
+        ex.push(0.235*j,0.140*j,0.078*j,0.6); } });
+      for (let i=0;i<3;i++) for (let q=0;q<2;q++){ const A=b+i*3+q; idx.push(A,A+3,A+1, A+1,A+3,A+4); }
+    }
+  };
+  cone( 0.112,  0.072, 0.0185, 0.9, 1.25);
+  cone(-0.066,  0.094, 0.0150, 2.6, 1.40);
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos),3));
+  g.setAttribute('normal',   new THREE.BufferAttribute(new Float32Array(nrm),3));
+  g.setAttribute('uv',       new THREE.BufferAttribute(new Float32Array(uv),2));
+  g.setAttribute('aExtra',   new THREE.BufferAttribute(new Float32Array(ex),4));
+  g.setIndex(new THREE.BufferAttribute(new Uint16Array(idx),1));
+  const mesh=new THREE.Mesh(g, makeStdMaterial('GRANULE',{rough:0.62}));
+  mesh.material.side=THREE.DoubleSide;
+  mesh.userData.depthMaterial=staticDepthMaterial(false).clone();
+  mesh.userData.depthMaterial.side=THREE.DoubleSide;
+  mesh.name='cones';
+  return mesh;
+}
+
 /* the aluminium tie-down wire, looping up over the nebari. two short arcs. */
 function buildTieWire(){
   const OX = TREE_OFF_X, OZ = TREE_OFF_Z;
@@ -4130,8 +4289,8 @@ function buildRoom(){
   const ped = new THREE.Mesh(
     xform(boxGeo(PED.w*2.0, POT_Y, PED.d*2.0, 5.0, 0.9), PED.x, POT_Y*0.5, PED.z),
     makeStdMaterial('WOOD', {          // one dark, oiled board: quiet, but it takes a reflection
-      map: TEX.wood, rough: 0.34,
-      tint: new THREE.Vector3(0.150, 0.112, 0.086), uvx:0.35, uvy:1.0, bump:0.35, aoStrength: 0.55
+      map: TEX.wood, rough: 0.46, sheen: 0.025,
+      tint: new THREE.Vector3(0.050, 0.040, 0.034), uvx:0.35, uvy:1.0, bump:0.35, aoStrength: 0.55
     }));
   ped.name='pedestal'; ped.userData.depthMaterial = staticDepthMaterial(false);
   G.add(ped);
@@ -4141,7 +4300,7 @@ function buildRoom(){
     xform(planeGeo(W*1.8, D*2.0, 1, 1, 0.9), cx, 0.0005, cz+0.12, -Math.PI*0.5, 0, 0),
     makeStdMaterial('CLAY', {
       map: TEX.clay, rough: 0.92,
-      tint: new THREE.Vector3(0.560, 0.545, 0.515), uvx:0.28, uvy:0.28, aoStrength: 0.30
+      tint: new THREE.Vector3(0.060, 0.058, 0.055), uvx:0.28, uvy:0.28, aoStrength: 0.30
     }));
   fl.name='studioFloor'; fl.userData.depthMaterial = staticDepthMaterial(false);
   fl.userData.noShadow = true;
@@ -4523,7 +4682,7 @@ void main(){
   vec3 wn = normalize(mat3(modelMatrix) * (mat3(instanceMatrix) * normal));
   vWorld = wp; vNrm = wn; vUv = uv; vP = aPetal;
   vec4 mv = viewMatrix * vec4(wp, 1.0);
-  vDist = -mv.z;
+  vDist = -mv.z - uZRef;
   gl_Position = projectionMatrix * mv;
 }`;
   const frag = GL.LIT_PARS + `
@@ -4774,7 +4933,8 @@ function updatePetals(P, dt, t){
 const POST_GLSL_LENS = `
 uniform vec4 uLens;      // focal mm, f-number, focus distance m, sensor mm
 uniform vec2 uResolution;
-float cocPixels(float distM){
+float cocPixels(float relM){
+  float distM = relM + uZRef;
   float f = uLens.x;
   float N = max(uLens.y, 0.7);
   float S1 = max(uLens.z * 1000.0, f + 1.0);
@@ -4940,9 +5100,89 @@ void main(){
 }
 `;
 
+/* one half-resolution pass, two answers. r: how enclosed this pixel is, from
+   the depth already in alpha — the contact shade no shadow map resolves.
+   g: how much sun hangs in the air in front of it, marched through the sun's
+   own shadow map, so every shaft is cut by the real canopy. */
+const PASS_AIR = GL.COMMON + `
+uniform sampler2D uScene;
+uniform sampler2D uSunMap;
+uniform mat4 uSunMat;
+uniform mat4 uCamWorld;
+uniform vec3 uSunDir;
+uniform vec3 uTan;        // tan(half fov)*aspect, tan(half fov), height in px
+uniform vec2 uTexel;
+uniform float uAirGain;
+varying vec2 vUv;
+float unpackD_(vec4 v){ return dot(v, vec4(1.0, 1.0/255.0, 1.0/65025.0, 1.0/16581375.0)); }
+vec3 at(vec2 uv){
+  float z = texture2D(uScene, uv).a + uZRef;
+  return vec3((uv*2.0-1.0)*uTan.xy*z, -z);
+}
+void main(){
+  vec3 p = at(vUv);
+  vec2 e = uTexel*1.5;
+  vec3 r = at(vUv+vec2(e.x,0.0))-p, l = p-at(vUv-vec2(e.x,0.0));
+  vec3 u = at(vUv+vec2(0.0,e.y))-p, d = p-at(vUv-vec2(0.0,e.y));
+  vec3 n = normalize(cross(abs(r.z)<abs(l.z)?r:l, abs(u.z)<abs(d.z)?u:d));
+  float rot = ign_(gl_FragCoord.xy)*6.283185307;
+  float occ = 0.0;
+  for (int i=0;i<AO_TAPS;i++){
+    float fi = (float(i)+0.5)/float(AO_TAPS);
+    float R = mix(0.004, 0.045, fi*fi);                 // millimetres to centimetres
+    float th = float(i)*GOLD_ANG + rot;
+    vec2 o = vec2(cos(th),sin(th)) * R / (2.0*uTan.xy*-p.z);
+    vec3 v = at(clamp(vUv+o, uTexel, 1.0-uTexel)) - p;
+    float len = length(v)+1e-5;
+    occ += max(dot(n, v)/len - 0.12, 0.0) * smoothstep(3.0*R, R, len);
+  }
+  float ao = clamp(1.0 - occ*2.1/float(AO_TAPS), 0.0, 1.0);
+
+  vec3 ro = uCamWorld[3].xyz;
+  vec3 rd = mat3(uCamWorld)*vec3((vUv*2.0-1.0)*uTan.xy, -1.0);    // unit view depth
+  vec3 c = vec3(0.150, 0.500, -0.340);
+  float mid = dot(c-ro, rd)/dot(rd,rd);
+  float t0 = max(mid-0.42, 0.05), t1 = min(mid+0.42, -p.z);
+  float air = 0.0;
+  if (t1 > t0){
+    float dt = (t1-t0)/float(AIR_STEPS), j = hash12_(gl_FragCoord.xy+5.0);
+    for (int i=0;i<AIR_STEPS;i++){
+      vec3 w = ro + rd*(t0 + (float(i)+j)*dt);
+      vec3 q = (uSunMat*vec4(w,1.0)).xyz;
+      vec2 b = abs(q.xy*2.0-1.0);
+      float body = smoothstep(1.0,0.55,max(b.x,b.y));   // the beam has soft sides
+      if (body > 0.0) air += step(q.z-0.001, unpackD_(texture2D(uSunMap, q.xy))) * body * dt;
+    }
+  }
+  float ph = 0.60 + 0.7*pow(max(dot(normalize(rd), uSunDir),0.0), 2.0);
+  gl_FragColor = vec4(ao, air*ph*uAirGain, -p.z - uZRef, 1.0);
+}
+`;
+const PASS_AIR_BLUR = `
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+varying vec2 vUv;
+void main(){
+  vec4 c = texture2D(uTex, vUv);
+  vec2 s = vec2(0.0); float wa = 0.0, wb = 0.0;
+  for (int y=-2;y<=2;y++) for (int x=-2;x<=2;x++){
+    vec4 q = texture2D(uTex, vUv + vec2(float(x),float(y))*uTexel);
+    float g = exp(-0.22*float(x*x+y*y));
+    float w = g*exp(-abs(q.z-c.z)*90.0);
+    s.x += q.r*w; wa += w;
+    vec4 f = texture2D(uTex, vUv + vec2(float(x),float(y))*uTexel*2.5);
+    float wf = g*(0.05+exp(-abs(f.z-c.z)*4.0));
+    s.y += f.g*wf; wb += wf;
+  }
+  gl_FragColor = vec4(s.x/wa, s.y/wb, c.z, 1.0);
+}
+`;
+
 const PASS_COMPOSITE = GL.COMMON + POST_GLSL_LENS + `
 uniform sampler2D uScene;
 uniform sampler2D uBloom;
+uniform sampler2D uAir;
+uniform vec3 uSunRad;
 uniform vec2 uTexel;
 uniform float uExposure;
 uniform float uBloomStrength;
@@ -4987,6 +5227,11 @@ void main(){
   c.g = texture2D(uScene, vUv).g;
   c.b = texture2D(uScene, clamp(vUv - off, lo, hi)).b;
 
+  vec2 air = texture2D(uAir, vUv).rg;
+  // occlusion belongs to the shade: what is already bright is lit directly
+  float lit = luma_(c)*uExposure;
+  c *= mix(air.x, 1.0, 0.65*smoothstep(0.25, 1.1, lit));
+  c += uSunRad * air.y * 0.0038;
   c *= uExposure;
 
   vec3 bl = texture2D(uBloom, vUv).rgb;
@@ -5021,6 +5266,7 @@ void main(){
    PIPELINE
    -------------------------------------------------------------------------- */
 function makePass(frag, uniforms, defines){
+  uniforms.uZRef = LU.uZRef;
   const m = new THREE.ShaderMaterial({
     uniforms, defines: defines || {},
     vertexShader: GL.FSQ_VERT, fragmentShader: frag,
@@ -5067,6 +5313,14 @@ function createPost(renderer){
     P.down.push(new THREE.WebGLRenderTarget(2,2, opt));
     P.up.push(new THREE.WebGLRenderTarget(2,2, opt));
   }
+  P.airRT  = new THREE.WebGLRenderTarget(2,2, opt);
+  P.airRT2 = new THREE.WebGLRenderTarget(2,2, opt);
+  P.sunRT = new THREE.WebGLRenderTarget(MOBILE?1024:2048, MOBILE?1024:2048, {
+    type: THREE.UnsignedByteType, format: THREE.RGBAFormat,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    depthBuffer: true, stencilBuffer: false, generateMipmaps: false,
+    colorSpace: THREE.NoColorSpace
+  });
   P.shadowRT = new THREE.WebGLRenderTarget(CFG.shadowRes, CFG.shadowRes, {
     type: THREE.UnsignedByteType, format: THREE.RGBAFormat,
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
@@ -5100,10 +5354,18 @@ function createPost(renderer){
   P.mUp = makePass(PASS_DUAL_UP, {
     uTex:{value:null}, uPrev:{value:null},
     uHalfpixel:{value:new THREE.Vector2()}, uMix:{value:0.62} });
+  P.mAir = makePass(PASS_AIR, {
+    uScene:{value:P.sceneRT.texture}, uSunMap:LU.uSunMap, uSunMat:LU.uSunMat,
+    uSunDir:LU.uSunDir, uCamWorld:{value:new THREE.Matrix4()},
+    uTan:{value:new THREE.Vector3(1,1,1)}, uTexel:{value:new THREE.Vector2()},
+    uAirGain:{value:1.0} }, { AO_TAPS: MOBILE?'8':'14', AIR_STEPS: MOBILE?'10':'22' });
+  P.mAirBlur = makePass(PASS_AIR_BLUR, {
+    uTex:{value:P.airRT.texture}, uTexel:{value:new THREE.Vector2()} });
   P.mComposite = makePass(PASS_COMPOSITE, {
+    uAir:{value:P.airRT2.texture}, uSunRad:LU.uSunRad,
     uScene:{value:P.compRT.texture}, uBloom:{value:null},
     uTexel:{value:new THREE.Vector2()}, uExposure:U.exposure,
-    uBloomStrength:{value:0.055}, uHalation:{value:0.030},
+    uBloomStrength:{value:0.085}, uHalation:{value:0.030},
     uGrain:{value:0.030}, uVignette:{value:0.20}, uCA:{value:0.0016},
     uTimeSeed:{value:0.0}, uFade:{value:1.0},
     uLens:U.lens, uResolution:U.resolution });
@@ -5117,6 +5379,10 @@ function createPost(renderer){
     P.compRT.setSize(w,h);
     const hw = Math.max(2, w>>1), hh = Math.max(2, h>>1);
     P.halfRT.setSize(hw,hh);
+    P.airRT.setSize(hw,hh);
+    P.airRT2.setSize(hw,hh);
+    P.mAir.uniforms.uTexel.value.set(1/hw, 1/hh);
+    P.mAirBlur.uniforms.uTexel.value.set(1/hw, 1/hh);
     P.dofRT.setSize(hw,hh);
     for (let i=0;i<P.levels;i++){
       const dw = Math.max(2, w>>(i+1)), dh = Math.max(2, h>>(i+1));
@@ -5141,6 +5407,11 @@ function createPost(renderer){
     // --- depth of field -------------------------------------------------
     // Switched off, the three DoF passes are skipped outright rather than
     // run at zero strength, so the lens costs nothing when it is not a lens.
+    const cam = APP.camera, th = Math.tan(cam.fov*Math.PI/360);
+    P.mAir.uniforms.uTan.value.set(th*cam.aspect, th, h);
+    P.mAir.uniforms.uCamWorld.value.copy(cam.matrixWorld);
+    P.blit(P.mAir, P.airRT);
+    P.blit(P.mAirBlur, P.airRT2);
     let colour = P.sceneRT;
     if (P.dof){
       P.blit(P.mDofDown, P.halfRT);
@@ -5939,6 +6210,8 @@ function buildPanel(id, APP){
       x=>(x>=0?'+':'')+x.toFixed(2)+' ev', x=>{ APP.evTrim=x; APP.applyExposure(); }).node);
     f.appendChild(mkSlider('環','ambient', 0.0, 1.8, APP.ambTrim,
       x=>x.toFixed(2), x=>{ APP.ambTrim=x; APP.applySH(); }).node);
+    f.appendChild(mkSlider('陽','sun', 0.0, 2.0, APP.sunTrim,
+      x=>x.toFixed(2), x=>{ APP.sunTrim=x; APP.applySH(); }).node);
     f.appendChild(mkSlider('影','shadow softness', 0.4, 2.4, APP.shadowSoft,
       x=>x.toFixed(2), x=>{ APP.shadowSoft=x; LU.uLightWidth.value = 1.55*x; }).node);
   }
@@ -6199,7 +6472,7 @@ const QUALITY_MOBILE = [
 const APP = {
   renderer:null, scene:null, shadowScene:null, camera:null, lightCam:null,
   post:null, tree:null, petals:null, blossoms:null, room:null,
-  presetIdx: 1, fade:null, evTrim: 0.0, ambTrim: 1.0, shadowSoft: 1.0,
+  presetIdx: 1, fade:null, evTrim: 0.0, ambTrim: 1.0, sunTrim: 1.0, shadowSoft: 1.0,
   grain: 0.030, fallRate: 0.10, fallAcc: 0,
   lanternForce: null,
   t: 0, last: 0, frames: 0, dtHist: new Float32Array(48), dtIdx: 0,
@@ -6217,7 +6490,14 @@ function makeShadowProxy(mesh){
   if (!mesh.userData.depthMaterial || mesh.userData.noShadow) return null;
   let p;
   if (mesh.isInstancedMesh){
-    p = new THREE.InstancedMesh(mesh.geometry, mesh.userData.depthMaterial, mesh.count);
+    let geo = mesh.geometry;
+    if (geo.userData.shadowIndex){
+      const full = geo; geo = new THREE.InstancedBufferGeometry();
+      for (const k in full.attributes) geo.setAttribute(k, full.attributes[k]);
+      geo.setIndex(full.userData.shadowIndex);
+      geo.boundingSphere = full.boundingSphere;
+    }
+    p = new THREE.InstancedMesh(geo, mesh.userData.depthMaterial, mesh.count);
     p.instanceMatrix = mesh.instanceMatrix;
     p.count = mesh.count;
   } else {
@@ -6237,6 +6517,22 @@ function collectShadowProxies(root, out){
     const p = makeShadowProxy(o);
     if (p) out.add(p);
   });
+}
+
+/* the sun's map is fitted tightly round the tree: under half a millimetre a
+   texel, or needles stop casting needle shadows */
+function setupSunCamera(){
+  const c = new THREE.Vector3(0.150, 0.500, -0.340), half = 0.400, near = 0.02, far = 1.8;
+  const cam = new THREE.OrthographicCamera(-half, half, half, -half, near, far);
+  cam.position.copy(c).addScaledVector(LU.uSunDir.value, 0.9);
+  cam.lookAt(c);
+  cam.updateMatrixWorld(true);
+  cam.updateProjectionMatrix();
+  LU.uSunMat.value.set(0.5,0,0,0.5,  0,0.5,0,0.5,  0,0,0.5,0.5,  0,0,0,1)
+    .multiply(cam.projectionMatrix).multiply(cam.matrixWorldInverse);
+  LU.uSunK.value.x = 1/APP.post.sunRT.width;
+  LU.uSunK.value.z = APP.post.sunRT.width > 1500 ? 2.2 : 1.4;
+  return cam;
 }
 
 function setupShadowCamera(){
@@ -6277,6 +6573,9 @@ function applyLightState(a, b, t){
     lerp(a.keyRadiance[0], b.keyRadiance[0], t),
     lerp(a.keyRadiance[1], b.keyRadiance[1], t),
     lerp(a.keyRadiance[2], b.keyRadiance[2], t));
+  for (let i=0;i<3;i++) LU.uSunRad.value.setComponent(i,
+    lerp(a.keyRadiance[i]*a.preset.sun[i], b.keyRadiance[i]*b.preset.sun[i], t) * APP.sunTrim);
+  APP.post.mAir.uniforms.uAirGain.value = lerp(a.preset.air, b.preset.air, t);
   LU.uEnvCube.value  = a.cube;
   LU.uEnvCubeB.value = b.cube;
   LU.uEnvScale.value  = a.cubeScale;
@@ -6399,6 +6698,15 @@ function renderShadow(){
   r.setClearColor(0x000000, 1.0);
   LU.uShadowMap.value = APP.post.shadowRT.texture;
 }
+function renderSun(){
+  const r = APP.renderer;
+  r.setRenderTarget(APP.post.sunRT);
+  r.setClearColor(0xffffff, 1.0);
+  r.clear(true, true, false);
+  r.render(APP.shadowScene, APP.sunCam);
+  r.setClearColor(0x000000, 1.0);
+  LU.uSunMap.value = APP.post.sunRT.texture;
+}
 
 function frame(now){
   requestAnimationFrame(frame);
@@ -6423,6 +6731,7 @@ function stepFrame(dt){
 
   seqUpdate(dt);
   rigUpdate(APP.camera, dt, false);
+  LU.uZRef.value = RIG.r;
   APP.post.U.lens.value.set(RIG.focal, RIG.fnum, RIG.focus, SENSOR_H);
   // a real iris: round wide open, hexagonal stopped down
   APP.post.mDofGather.uniforms.uIris.value.z = smooth(2.9, 7.5, RIG.fnum);
@@ -6444,7 +6753,9 @@ function stepFrame(dt){
 
   audioTick(APP.t, dt, LU.uBreath.value, CANOPY_POINT);
 
-  if (APP.shadowDirty || (APP.frames & 1) === 0){
+  // nothing here moves faster than a breath, so the two maps take turns
+  if (!LU.uSunMap.value || (APP.frames & 3) === 1) renderSun();
+  if (APP.shadowDirty || (APP.frames & 3) === 3){
     renderShadow();
     APP.shadowDirty = false;
   }
@@ -6608,6 +6919,8 @@ function assemble(canvas, renderer){
   });
   steps.push(()=>{
     APP.potGroup.add(buildMossTufts());
+    APP.potGroup.add(buildCapsules());
+    APP.potGroup.add(buildCones());
     APP.potGroup.add(buildStones());
     APP.potGroup.updateMatrixWorld(true);
   });
@@ -6630,6 +6943,7 @@ function assemble(canvas, renderer){
     scene.updateMatrixWorld(true);
     collectShadowProxies(scene, shadowScene);
     APP.lightCam = setupShadowCamera();
+    APP.sunCam = setupSunCamera();
     rigPadSpheres(APP.treeGroup.matrixWorld);
     applyLightState(LIGHTING.states[APP.presetIdx], LIGHTING.states[APP.presetIdx], 1.0);
     if (!IS_NODE){
